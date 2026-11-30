@@ -140,8 +140,8 @@ export function VerificationQueueView() {
         {rows.length === 0 ? (
           <div className="empty-state">
             <Icon name="check" />
-            <h3>Tidak ada pengajuan menunggu verifikasi</h3>
-            <p>Semua pengajuan dari unit di bawah koordinasi Anda telah diputuskan.</p>
+            <h3>{verifikasiTab === 'RIWAYAT' ? 'Belum ada keputusan verifikasi' : 'Tidak ada pengajuan menunggu verifikasi'}</h3>
+            <p>{verifikasiTab === 'RIWAYAT' ? 'Keputusan untuk unit yang Anda bawahi akan muncul di sini.' : 'Pengajuan baru dari unit yang Anda bawahi akan muncul di sini.'}</p>
           </div>
         ) : (
           <div className="review-queue-results">

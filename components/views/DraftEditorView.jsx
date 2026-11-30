@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useJdih } from '@/components/providers/JdihProvider';
+import { useJdih, useLeaveProtection } from '@/components/providers/JdihProvider';
 import { DocumentPreviewStage } from '@/components/preview/DocumentPreviewStage';
 import { Icon } from '@/components/ui/Icon';
 import { api, fileUrl, uploadChunkedFile, versionPath } from '@/lib/api';
@@ -45,6 +45,9 @@ export function DraftEditorView({ versionId }) {
   const [draft, setDraft] = useState(() => (ver ? structuredClone(ver) : null));
   const [previewDraft, setPreviewDraft] = useState(() => (ver ? structuredClone(ver) : null));
   const [errors, setErrors] = useState({ judul: '', nomor: '', ringkasan: '', upload: '' });
+  const [editorPane, setEditorPane] = useState('form');
+  const [savePending, setSavePending] = useState(false);
+  const editSequence = useRef(0);
   const previewTimerRef = useRef(null);
   const lastSyncRef = useRef('');
 
@@ -78,6 +81,26 @@ export function DraftEditorView({ versionId }) {
 
   const annotations = useMemo(() => (ver ? returnedAnnotations(state, ver) : []), [state, ver]);
 
+  useLeaveProtection(authorized && (dirtyDraft || uploadState.status === 'UPLOADING'), async () => {
+    if (saving || uploadState.status === 'UPLOADING') {
+      showToast('Tunggu hingga penyimpanan atau unggahan selesai.', 'error');
+      return false;
+    }
+    const choice = await openDialog({
+      title: 'Perubahan draf belum disimpan',
+      body: <p>Simpan perubahan sebelum meninggalkan editor?</p>,
+      cancelLabel: 'Tetap mengedit',
+      discardLabel: 'Buang perubahan',
+      confirmLabel: 'Simpan dan keluar',
+    });
+    if (!choice) return false;
+    if (choice.discard) {
+      setDirtyDraft(false);
+      return true;
+    }
+    return handleSaveDraft();
+  });
+
   if (!authorized || !draft || !previewDraft || !doc) {
     return <p className="empty-state" role="status">Memuat editor draf…</p>;
   }
@@ -103,16 +126,19 @@ export function DraftEditorView({ versionId }) {
   }
 
   function updateMeta(key, value) {
+    editSequence.current += 1;
     setDirtyDraft(true);
     setDraft((prev) => ({ ...prev, [key]: value }));
   }
 
   function updateSection(code, value) {
+    editSequence.current += 1;
     setDirtyDraft(true);
     setDraft((prev) => ({ ...prev, sections: { ...(prev.sections || {}), [code]: value } }));
   }
 
   function updateListItem(code, idx, value) {
+    editSequence.current += 1;
     setDirtyDraft(true);
     setDraft((prev) => {
       const curr = Array.isArray(prev.sections?.[code]) ? [...prev.sections[code]] : [''];
@@ -122,6 +148,7 @@ export function DraftEditorView({ versionId }) {
   }
 
   function mutateList(code, act, idx) {
+    editSequence.current += 1;
     setDirtyDraft(true);
     setDraft((prev) => {
       const curr = Array.isArray(prev.sections?.[code]) ? [...prev.sections[code]] : [''];
@@ -191,7 +218,7 @@ export function DraftEditorView({ versionId }) {
         ...prev,
         versions: prev.versions.map((item) => (item.id === ver.id ? merged : item)),
       }));
-      setDraft(merged);
+      setDraft((current) => ({ ...current, attachments: fresh.attachments }));
       setMode('CURRENT');
       showToast('Berkas PDF dihapus.', 'success');
     } catch (err) {
@@ -199,15 +226,31 @@ export function DraftEditorView({ versionId }) {
     }
   }
 
-  function handleSaveDraft() {
-    writeAction(versionPath(ver.id), 'PATCH', draftInput(draft), 'Draf tersimpan', ({ numberConflict, version }) => {
-      setDirtyDraft(false);
-      if (version) {
-        setDraft(structuredClone(version));
-        setPreviewDraft(structuredClone(version));
-      }
-      if (numberConflict) showToast('Nomor sudah dipakai dokumen lain.', 'error');
-    });
+  async function handleSaveDraft() {
+    const sentAt = editSequence.current;
+    setSavePending(true);
+    try {
+      const result = await writeAction(versionPath(ver.id), 'PATCH', draftInput(draft), '', ({ numberConflict, version }) => {
+        if (editSequence.current === sentAt) {
+          setDirtyDraft(false);
+          setDraft(structuredClone(version));
+          setPreviewDraft(structuredClone(version));
+          showToast('Draf tersimpan.');
+        } else {
+          setDraft((current) => ({ ...current, edit_version: version.edit_version }));
+          showToast('Draf tersimpan. Perubahan terbaru belum disimpan.');
+        }
+        if (numberConflict) showToast('Nomor sudah dipakai dokumen lain.', 'error');
+      });
+      return Boolean(result && editSequence.current === sentAt);
+    } finally {
+      setSavePending(false);
+    }
+  }
+
+  function focusField(id) {
+    setEditorPane('form');
+    requestAnimationFrame(() => document.getElementById(id)?.focus());
   }
 
   async function handleSubmit() {
@@ -230,18 +273,19 @@ export function DraftEditorView({ versionId }) {
       nextErr.ringkasan = 'Ringkasan perubahan wajib diisi untuk revisi';
       valid = false;
     }
+    if (ver.metode === 'UPLOAD' && !ver.attachments?.some((file) => file.kind === 'PDF')) {
+      nextErr.upload = 'Unggah berkas PDF sebelum mengajukan.';
+      valid = false;
+    }
     setErrors(nextErr);
 
-    if (!user.is_super_admin && !unit?.has_manager) {
-      showToast('Manajer unit belum diseting, harap hubungi tim DTO.', 'error');
-      return;
-    }
-    if (ver.metode === 'UPLOAD' && !ver.attachments?.some((file) => file.kind === 'PDF')) {
-      showToast('Berkas PDF belum tersedia', 'error');
-      return;
-    }
     if (!valid) {
-      showToast('Periksa kembali isian yang ditandai merah.', 'error');
+      focusField(nextErr.judul ? 'meta-judul' : nextErr.nomor ? 'meta-nomor'
+        : nextErr.ringkasan ? 'meta-ringkasan' : 'pdf-upload-input');
+      return;
+    }
+    if (!user.is_super_admin && !unit?.has_manager) {
+      showToast('Manajer unit belum ditetapkan. Hubungi tim DTO.', 'error');
       return;
     }
 
@@ -314,8 +358,12 @@ export function DraftEditorView({ versionId }) {
         </div>
       ) : null}
 
-      <div className="workbench-grid">
-        <div>
+      <div className="editor-pane-controls" role="group" aria-label="Tampilan editor">
+        <button type="button" className="btn btn-secondary" aria-controls="editor-form-pane" aria-pressed={editorPane === 'form'} onClick={() => setEditorPane('form')}>Formulir</button>
+        <button type="button" className="btn btn-secondary" aria-controls="editor-preview-pane" aria-pressed={editorPane === 'preview'} onClick={() => setEditorPane('preview')}>Pratinjau</button>
+      </div>
+      <div className="workbench-grid draft-workbench" data-pane={editorPane}>
+        <div id="editor-form-pane">
           <section className="surface-panel">
             <h2 className="section-heading">Metadata Dokumen</h2>
             <div className="field-grid">
@@ -602,6 +650,8 @@ export function DraftEditorView({ versionId }) {
                         <span>Pilih Berkas PDF</span>
                         <input
                           id="pdf-upload-input"
+                          aria-invalid={errors.upload ? 'true' : undefined}
+                          aria-describedby={errors.upload ? 'err-upload' : undefined}
                           type="file"
                           accept=".pdf,application/pdf"
                           className="file-picker"
@@ -712,49 +762,54 @@ export function DraftEditorView({ versionId }) {
           </section>
         </div>
 
-        <DocumentPreviewStage
-          id="edit-preview-stage"
-          ariaLabel="Pratinjau langsung dokumen PDF A4"
-          stageLabel={
-            previewMode === 'SCAN'
-              ? 'Pratinjau PDF Hasil Scan'
-              : ver.metode === 'TEMPLATE'
-                ? `Pratinjau Dokumen (Template v${ver.template_version})`
-                : 'Pratinjau Ringkasan Dokumen'
-          }
-          version={{ ...previewDraft, attachments: ver.attachments }}
-          doc={doc}
-          mode={previewMode}
-          onModeChange={setMode}
-          canUploadScan={!isLocked}
-          onUploadScan={(file) => handleFileUpload(file, 'PDF')}
-          annotations={annotations}
-          showReturnedDetails
-        />
-      </div>
+        <div id="editor-preview-pane">
+          <DocumentPreviewStage
+            id="edit-preview-stage"
+            ariaLabel="Pratinjau langsung dokumen PDF A4"
+            stageLabel={
+              previewMode === 'SCAN'
+                ? 'Pratinjau PDF Hasil Scan'
+                : ver.metode === 'TEMPLATE'
+                  ? `Pratinjau Dokumen (Template v${ver.template_version})`
+                  : 'Pratinjau Ringkasan Dokumen'
+            }
+            version={{ ...previewDraft, attachments: ver.attachments }}
+            doc={doc}
+            mode={previewMode}
+            onModeChange={setMode}
+            canUploadScan={!isLocked}
+            onUploadScan={(file) => handleFileUpload(file, 'PDF')}
+            annotations={annotations}
+            showReturnedDetails
+          />
+        </div>
 
-      <div className="bottom-action-bar">
-        {isLocked ? (
-          <>
-            <button type="button" className="btn btn-secondary" disabled={saving} onClick={handleWithdraw}>
-              Tarik Pengajuan
-            </button>
-            {user.is_super_admin ? (
-              <Link href={`/verifikasi/${ver.id}`} className="btn btn-primary">
-                Verifikasi &amp; Setujui
-              </Link>
-            ) : null}
-          </>
-        ) : (
-          <>
-            <button type="button" className="btn btn-secondary" disabled={saving} onClick={handleSaveDraft}>
-              Simpan Draf
-            </button>
-            <button type="button" className="btn btn-primary" disabled={saving} onClick={handleSubmit}>
-              Ajukan ke Manajer
-            </button>
-          </>
-        )}
+        <div className="bottom-action-bar draft-actions">
+          {isLocked ? (
+            <>
+              <button type="button" className="btn btn-secondary" disabled={saving} onClick={handleWithdraw}>
+                Tarik Pengajuan
+              </button>
+              {user.is_super_admin ? (
+                <Link href={`/verifikasi/${ver.id}`} className="btn btn-primary">
+                  Verifikasi &amp; Setujui
+                </Link>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span role="status" className="draft-save-status">
+                {savePending ? 'Menyimpan…' : dirtyDraft ? 'Perubahan belum disimpan' : ''}
+              </span>
+              <button type="button" className="btn btn-secondary" disabled={saving || uploadState.status === 'UPLOADING'} onClick={handleSaveDraft}>
+                Simpan Draf
+              </button>
+              <button type="button" className="btn btn-primary" disabled={saving || uploadState.status === 'UPLOADING'} onClick={handleSubmit}>
+                Ajukan ke Manajer
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </>
   );

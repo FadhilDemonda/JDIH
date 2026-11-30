@@ -47,6 +47,7 @@ export function AppShell({ children }) {
     theme,
     toggleThemeWithMotion,
     logout,
+    confirmLeave,
     lastListRoute,
     receive,
     writeAction,
@@ -126,8 +127,9 @@ export function AppShell({ children }) {
         }).length
       : 0;
     const myUnitDocCount = getMyUnitPublishedCount(state, user);
-    const isMainDocActive = pathname === '/dokumen' || (pathname.startsWith('/dokumen/') && lastListRoute !== '/dokumen-unit');
-    const isMyUnitDocActive = pathname === '/dokumen-unit' || (pathname.startsWith('/dokumen/') && lastListRoute === '/dokumen-unit');
+    const fromMyUnits = lastListRoute?.split('?')[0] === '/dokumen-unit';
+    const isMainDocActive = pathname === '/dokumen' || (pathname.startsWith('/dokumen/') && !fromMyUnits);
+    const isMyUnitDocActive = pathname === '/dokumen-unit' || (pathname.startsWith('/dokumen/') && fromMyUnits);
 
     const result = [
       {
@@ -413,7 +415,8 @@ export function AppShell({ children }) {
                         key={n.id}
                         type="button"
                         className={`notif-item${n.is_read ? '' : ' unread'}`}
-                        onClick={() => {
+                        onClick={async () => {
+                          if (!(await confirmLeave())) return;
                           writeAction('notifications/read', 'POST', { id: n.id }, '', () => {
                             setNotifOpen(false);
                             router.push(normalizeAppUrl(n.url));

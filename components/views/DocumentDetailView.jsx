@@ -14,6 +14,7 @@ import {
   getCategory,
   getCurrentUser,
   getOpenRevision,
+  getPrimaryPublishedVersion,
   getScanPdfAttachment,
   getUnit,
   getUser,
@@ -72,7 +73,7 @@ export function DocumentDetailView({ docId }) {
   const { map, currentBerlakuId } = computeEffectiveStatuses(state, docId);
   const currentVersion = published.find((v) => v.id === currentBerlakuId);
   const activeVersion =
-    published.find((v) => v.id === selectedVersionId) || currentVersion || published[0];
+    published.find((v) => v.id === selectedVersionId) || getPrimaryPublishedVersion(state, docId).version;
 
   const unit = getUnit(state, doc.unit_id);
   const cat = getCategory(state, doc.category_id);
@@ -180,7 +181,7 @@ export function DocumentDetailView({ docId }) {
         <div>
           <Link href={lastListRoute || '/dokumen'} className="btn btn-ghost btn-compact back-link">
             <Icon name="arrowLeft" />
-            <span>{lastListRoute === '/dokumen-unit' ? 'Kembali ke Dokumen Unit Saya' : 'Kembali ke Daftar Dokumen'}</span>
+            <span>{lastListRoute?.split('?')[0] === '/dokumen-unit' ? 'Kembali ke Dokumen Unit Saya' : 'Kembali ke Daftar Dokumen'}</span>
           </Link>
           <h1 className="page-title">{activeVersion.judul}</h1>
           <p className="page-subtitle tabular">{activeVersion.nomor} · {unit ? unit.nama : '-'}</p>

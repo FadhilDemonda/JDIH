@@ -1,9 +1,10 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { DialogHost } from '@/components/ui/DialogHost';
+import { useProtectedNavigation } from './useProtectedNavigation';
 
 const JdihContext = createContext(null);
 
@@ -36,6 +37,7 @@ export function JdihProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const [dialogConfig, setDialogConfig] = useState(null);
   const dialogResolverRef = useRef(null);
+  const { leaveProtectionRef, confirmLeave } = useProtectedNavigation(dialogResolverRef);
   const savingRef = useRef(false);
   const revisionRef = useRef(0);
   const lastActivityRef = useRef(Date.now());
@@ -44,12 +46,6 @@ export function JdihProvider({ children }) {
   // Persistent view UI state across route navigation
   const [lastListRoute, setLastListRoute] = useState('/dokumen');
   const [previewModeByVersion, setPreviewModeByVersion] = useState({});
-  const [docFilters, setDocFilters] = useState({
-    q: '', unitId: '', categoryId: '', sortBy: 'TERBARU', showInactive: false, moreOpen: false, pageSize: 10, page: 1,
-  });
-  const [myUnitDocFilters, setMyUnitDocFilters] = useState({
-    q: '', unitId: '', categoryId: '', sortBy: 'TERBARU', showInactive: false, moreOpen: false, pageSize: 10, page: 1,
-  });
   const [pengajuanFilter, setPengajuanFilter] = useState('SEMUA');
   const [pengajuanSort, setPengajuanSort] = useState('TERBARU');
   const [verifikasiTab, setVerifikasiTab] = useState('MENUNGGU');
@@ -172,11 +168,12 @@ export function JdihProvider({ children }) {
   }, [receive, router, showToast]);
 
   const logout = useCallback(async () => {
+    if (!(await confirmLeave())) return;
     await writeAction('auth/logout', 'POST', undefined, '', () => {
       receive(EMPTY_SNAPSHOT);
       router.replace('/login');
     });
-  }, [receive, router, writeAction]);
+  }, [confirmLeave, receive, router, writeAction]);
 
   useEffect(() => {
     try {
@@ -200,14 +197,10 @@ export function JdihProvider({ children }) {
   }, [receive, showToast]);
 
   useEffect(() => {
-    const onBeforeUnload = (event) => {
-      if (dirtyDraft || uploadState.status === 'UPLOADING') {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [dirtyDraft, uploadState.status]);
+    if (uploadState.status !== 'UPLOADING') return undefined;
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+  }, [uploadState.status]);
 
   const loggedIn = Boolean(snapshot.currentUserId);
   const state = { ...snapshot, loggedIn };
@@ -282,16 +275,14 @@ export function JdihProvider({ children }) {
     writeAction,
     showToast,
     openDialog,
+    leaveProtectionRef,
+    confirmLeave,
     toggleThemeWithMotion,
     logout,
     lastListRoute,
     setLastListRoute,
     previewModeByVersion,
     setPreviewModeByVersion,
-    docFilters,
-    setDocFilters,
-    myUnitDocFilters,
-    setMyUnitDocFilters,
     pengajuanFilter,
     setPengajuanFilter,
     pengajuanSort,
@@ -329,4 +320,35 @@ export function useJdih() {
   const ctx = useContext(JdihContext);
   if (!ctx) throw new Error('useJdih must be used inside JdihProvider');
   return ctx;
+}
+
+function warnBeforeUnload(event) {
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+export function useLeaveProtection(active, ask) {
+  const { leaveProtectionRef } = useJdih();
+  const askRef = useRef(ask);
+
+  useLayoutEffect(() => {
+    askRef.current = ask;
+  }, [ask]);
+
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    const entry = {
+      ask: () => askRef.current(),
+      url: window.location.href,
+      index: window.navigation?.currentEntry?.index,
+      state: window.history.state,
+    };
+    leaveProtectionRef.current = entry;
+    const onBeforeUnload = (event) => warnBeforeUnload(event);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      if (leaveProtectionRef.current === entry) leaveProtectionRef.current = null;
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [active, leaveProtectionRef]);
 }

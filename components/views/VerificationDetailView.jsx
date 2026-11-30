@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useJdih } from '@/components/providers/JdihProvider';
+import { useJdih, useLeaveProtection } from '@/components/providers/JdihProvider';
 import { AnnotationList, DocumentPreviewStage } from '@/components/preview/DocumentPreviewStage';
 import { Icon } from '@/components/ui/Icon';
 import { fileUrl, versionPath } from '@/lib/api';
@@ -54,6 +54,18 @@ export function VerificationDetailView({ versionId }) {
 
   const returnedList = useMemo(() => (ver ? returnedAnnotations(state, ver) : []), [state, ver]);
 
+  useLeaveProtection(authorized && ver?.status === 'MENUNGGU_VERIFIKASI' && draftAnnotations.length > 0, async () => {
+    if (saving) return false;
+    const choice = await openDialog({
+      title: 'Catatan belum dikirim',
+      body: <p>{draftAnnotations.length} catatan sorotan akan dibuang jika Anda meninggalkan halaman ini.</p>,
+      cancelLabel: 'Kembali memeriksa',
+      confirmLabel: 'Keluar tanpa catatan',
+      confirmTone: 'danger',
+    });
+    return Boolean(choice);
+  });
+
   if (!authorized || !ver || !doc) {
     return <p className="empty-state" role="status">Memuat detail verifikasi…</p>;
   }
@@ -86,9 +98,13 @@ export function VerificationDetailView({ versionId }) {
             Dokumen <strong>{ver.judul}</strong> ({ver.nomor} · Rev {ver.revisi_label}) akan langsung diterbitkan dan dapat dibaca seluruh staf.
           </p>
           <p><strong>Mulai berlaku pada {formatDateID(ver.tgl_berlaku)}.</strong></p>
+          {draftAnnotations.length > 0 ? (
+            <p>{draftAnnotations.length} catatan sorotan belum dikirim dan akan dibuang jika dokumen diterbitkan.</p>
+          ) : null}
         </>
       ),
-      confirmLabel: 'Ya, Setujui & Terbitkan',
+      cancelLabel: draftAnnotations.length ? 'Kembali memeriksa' : undefined,
+      confirmLabel: draftAnnotations.length ? 'Terbitkan tanpa catatan' : 'Ya, Setujui & Terbitkan',
     });
     if (!res) return;
     await writeAction(

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { CustomSelect } from '@/components/ui/CustomSelect';
@@ -18,26 +18,77 @@ import {
 } from '@/lib/domain';
 import { formatDateID } from '@/lib/format';
 
+const SORT_OPTIONS = ['TERBARU', 'TERLAMA', 'JUDUL_ASC', 'NOMOR_ASC', 'UNIT_ASC'];
+const PAGE_SIZES = [10, 25, 50];
+const FILTER_CHANGE = 'jdih-document-filters';
+
+function getSearch() {
+  return window.location.search;
+}
+
+function subscribeToSearch(notify) {
+  window.addEventListener(FILTER_CHANGE, notify);
+  window.addEventListener('popstate', notify);
+  return () => {
+    window.removeEventListener(FILTER_CHANGE, notify);
+    window.removeEventListener('popstate', notify);
+  };
+}
+
+function filtersFromSearch(search) {
+  const params = new URLSearchParams(search);
+  const sort = params.get('urut');
+  const pageSize = Number(params.get('perHalaman'));
+  const page = Number(params.get('halaman'));
+  return {
+    q: params.get('q') || '',
+    unitId: params.get('unit') || '',
+    categoryId: params.get('jenis') || '',
+    sortBy: SORT_OPTIONS.includes(sort) ? sort : 'TERBARU',
+    showInactive: params.get('nonaktif') === '1',
+    pageSize: PAGE_SIZES.includes(pageSize) ? pageSize : 10,
+    page: Number.isSafeInteger(page) && page > 0 ? page : 1,
+  };
+}
+
 export function DocumentListView({ myUnitsOnly = false }) {
-  const {
-    state,
-    refreshState,
-    setLastListRoute,
-    docFilters,
-    setDocFilters,
-    myUnitDocFilters,
-    setMyUnitDocFilters,
-  } = useJdih();
+  const { state, refreshState, setLastListRoute } = useJdih();
 
   const searchRef = useRef(null);
-  const f = myUnitsOnly ? myUnitDocFilters : docFilters;
-  const setFilters = myUnitsOnly ? setMyUnitDocFilters : setDocFilters;
+  const search = useSyncExternalStore(subscribeToSearch, getSearch, () => '');
+  const f = useMemo(() => filtersFromSearch(search), [search]);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const listPath = myUnitsOnly ? '/dokumen-unit' : '/dokumen';
   const user = getCurrentUser(state);
 
   useEffect(() => {
-    setLastListRoute(myUnitsOnly ? '/dokumen-unit' : '/dokumen');
     refreshState();
-  }, [myUnitsOnly, setLastListRoute, refreshState]);
+  }, [myUnitsOnly, refreshState]);
+
+  useEffect(() => {
+    setLastListRoute(listPath + search);
+  }, [listPath, search, setLastListRoute]);
+
+  function setFilters(update) {
+    const current = getSearch();
+    const next = update(filtersFromSearch(current));
+    const params = new URLSearchParams(current);
+    for (const [key, value] of Object.entries({
+      q: next.q,
+      unit: next.unitId,
+      jenis: next.categoryId,
+      urut: next.sortBy === 'TERBARU' ? '' : next.sortBy,
+      nonaktif: next.showInactive ? '1' : '',
+      perHalaman: next.pageSize === 10 ? '' : next.pageSize,
+      halaman: next.page === 1 ? '' : next.page,
+    })) {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+    const query = params.toString();
+    window.history.replaceState(null, '', listPath + (query ? `?${query}` : '') + window.location.hash);
+    window.dispatchEvent(new Event(FILTER_CHANGE));
+  }
 
   const myUnitIds = useMemo(() => (myUnitsOnly ? getMyUnitIds(state, user) : []), [myUnitsOnly, state, user]);
   const myUnits = useMemo(
@@ -139,10 +190,10 @@ export function DocumentListView({ myUnitsOnly = false }) {
       categoryId: '',
       sortBy: 'TERBARU',
       showInactive: false,
-      moreOpen: false,
       pageSize: prev.pageSize,
       page: 1,
     }));
+    setMoreOpen(false);
     searchRef.current?.focus();
   }
 
@@ -154,7 +205,12 @@ export function DocumentListView({ myUnitsOnly = false }) {
           <p className="page-subtitle">{pageSubtitle}</p>
         </div>
         <div className="page-actions page-count-actions">
-          <PageCounts label="Jumlah dokumen per jenis" counts={categoryCounts} />
+          <details className="document-count-summary">
+            <summary className="btn btn-secondary">
+              Ringkasan per jenis <Icon name="chevronDown" />
+            </summary>
+            <PageCounts label="Jumlah dokumen per jenis" counts={categoryCounts} />
+          </details>
           {isAnyKoordinator(state, user) ? (
             <Link href="/pengajuan/baru" className="btn btn-primary">
               <Icon name="plus" />
@@ -217,9 +273,9 @@ export function DocumentListView({ myUnitsOnly = false }) {
               type="button"
               className="btn btn-secondary"
               id="doc-more-filter"
-              aria-expanded={f.moreOpen}
+              aria-expanded={moreOpen}
               aria-controls="document-filter-options"
-              onClick={() => setFilters((prev) => ({ ...prev, moreOpen: !prev.moreOpen }))}
+              onClick={() => setMoreOpen((prev) => !prev)}
             >
               <span>Filter lainnya{advancedCount ? ` (${advancedCount})` : ''}</span>
               <Icon name="chevronDown" />
@@ -236,7 +292,7 @@ export function DocumentListView({ myUnitsOnly = false }) {
           </div>
         </div>
 
-        <div className="document-filter-options" id="document-filter-options" hidden={!f.moreOpen}>
+        <div className="document-filter-options" id="document-filter-options" hidden={!moreOpen}>
           <div className="field">
             <label id="lbl-doc-sort-filter" htmlFor="doc-sort-filter">Urutkan</label>
             <CustomSelect
@@ -379,7 +435,7 @@ export function DocumentListView({ myUnitsOnly = false }) {
                   ariaLabelledBy="lbl-doc-pagesize"
                   compact
                   value={String(f.pageSize)}
-                  options={[10, 25, 50].map((n) => ({ value: String(n), label: String(n) }))}
+                  options={PAGE_SIZES.map((n) => ({ value: String(n), label: String(n) }))}
                   onChange={(val) => setFilters((prev) => ({ ...prev, pageSize: Number(val), page: 1 }))}
                 />
               </div>

@@ -104,7 +104,12 @@ export function DialogHost({ dialogConfig, onResolve, toasts, onDismissToast }) 
             <div className="modal-footer">
               {!dialogConfig.hideCancel ? (
                 <button type="button" className="btn btn-secondary" onClick={() => onResolve(null)}>
-                  Batal
+                  {dialogConfig.cancelLabel || 'Batal'}
+                </button>
+              ) : null}
+              {dialogConfig.discardLabel ? (
+                <button type="button" className="btn btn-danger" onClick={() => onResolve({ discard: true })}>
+                  {dialogConfig.discardLabel}
                 </button>
               ) : null}
               <button

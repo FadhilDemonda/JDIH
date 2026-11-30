@@ -342,7 +342,7 @@ export function DocumentPreviewStage({
         </div>
       ) : canAnnotate && annotations.length > 0 ? (
         <div className="review-annotation-panel">
-          <p className="field-help">{annotations.length} catatan sorotan tersimpan pada tab Pratinjau Dokumen.</p>
+          <p className="field-help">{annotations.length} catatan sorotan belum dikirim. Buka tab Pratinjau Dokumen untuk melihatnya.</p>
         </div>
       ) : null}
 
