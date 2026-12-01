@@ -1579,6 +1579,71 @@ body {
   align-items: start;
 }
 
+.scan-review-toolbar,
+.scan-review-page-controls,
+.scan-review-zoom,
+.scan-review-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.scan-review-toolbar {
+  padding: 12px;
+  border-block-end: 1px solid var(--border-subtle);
+}
+
+.scan-review-page-controls .input {
+  width: 5.5rem;
+}
+
+.scan-review-zoom .input {
+  width: auto;
+}
+
+.scan-review-viewer > p {
+  margin: 12px;
+}
+
+.scan-review-frame {
+  max-height: 75vh;
+  overflow: auto;
+}
+
+.scan-review-page {
+  position: relative;
+  background: var(--paper-bg);
+}
+
+.scan-review-page canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.scan-review-box,
+.scan-review-draw {
+  position: absolute;
+}
+
+.scan-review-box {
+  pointer-events: none;
+  border: 2px solid var(--paper-border);
+  background: color-mix(in srgb, var(--paper-marker) 28%, transparent);
+}
+
+.scan-review-box.selected {
+  border-width: 3px;
+  background: color-mix(in srgb, var(--paper-marker) 45%, transparent);
+}
+
+.scan-review-draw {
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+
 .editor-pane-controls {
   display: none;
 }

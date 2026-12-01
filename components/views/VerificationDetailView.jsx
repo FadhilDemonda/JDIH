@@ -33,9 +33,11 @@ export function VerificationDetailView({ versionId }) {
   const ver = state.versions.find((v) => v.id === versionId && v.status !== 'DIHAPUS');
   const doc = ver ? state.documents.find((d) => d.id === ver.document_id) : null;
   const authorized = Boolean(ver && ver.submitted_at && doc && canVerifyUnit(state, user, doc.unit_id));
+  const canDecide = authorized && ver.status === 'MENUNGGU_VERIFIKASI' && (user.is_super_admin || ver.created_by !== user.id);
+  const noteStorageKey = canDecide ? `jdih-review:${ver.id}:${ver.submitted_at}:${user.id}` : '';
 
-  const [draftAnnotations, setDraftAnnotations] = useState([]);
-  const [draftKey, setDraftKey] = useState('');
+  const [draftNotes, setDraftNotes] = useState({ key: '', notes: [] });
+  const draftAnnotations = draftNotes.key === noteStorageKey ? draftNotes.notes : [];
 
   useEffect(() => {
     if (!ver || !ver.submitted_at || !doc || !canVerifyUnit(state, user, doc.unit_id)) {
@@ -44,13 +46,22 @@ export function VerificationDetailView({ versionId }) {
   }, [ver, doc, state, user, router]);
 
   useEffect(() => {
-    if (!ver || !user) return;
-    const key = `${ver.id}:${ver.submitted_at}:${user.id}`;
-    if (draftKey !== key) {
-      setDraftAnnotations([]);
-      setDraftKey(key);
-    }
-  }, [ver, user, draftKey]);
+    if (!noteStorageKey) return;
+    let notes = [];
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(noteStorageKey) || '[]');
+      if (Array.isArray(stored)) notes = stored;
+    } catch {}
+    setDraftNotes({ key: noteStorageKey, notes });
+  }, [noteStorageKey]);
+
+  function setDraftAnnotations(notes) {
+    setDraftNotes({ key: noteStorageKey, notes });
+    try {
+      if (notes.length) sessionStorage.setItem(noteStorageKey, JSON.stringify(notes));
+      else sessionStorage.removeItem(noteStorageKey);
+    } catch {}
+  }
 
   const returnedList = useMemo(() => (ver ? returnedAnnotations(state, ver) : []), [state, ver]);
 
@@ -58,10 +69,9 @@ export function VerificationDetailView({ versionId }) {
     if (saving) return false;
     const choice = await openDialog({
       title: 'Catatan belum dikirim',
-      body: <p>{draftAnnotations.length} catatan sorotan akan dibuang jika Anda meninggalkan halaman ini.</p>,
+      body: <p>{draftAnnotations.length} catatan belum dikirim. Buka kembali pengajuan di tab yang sama untuk melanjutkan.</p>,
       cancelLabel: 'Kembali memeriksa',
-      confirmLabel: 'Keluar tanpa catatan',
-      confirmTone: 'danger',
+      confirmLabel: 'Keluar sementara',
     });
     return Boolean(choice);
   });
@@ -74,9 +84,8 @@ export function VerificationDetailView({ versionId }) {
   const cat = getCategory(state, doc.category_id);
   const submitter = getUser(state, ver.created_by);
   const logs = state.reviewLogs.filter((l) => l.version_id === ver.id);
-  const canDecide = ver.status === 'MENUNGGU_VERIFIKASI' && (user.is_super_admin || ver.created_by !== user.id);
   const canAnnotate = canDecide && ver.metode === 'TEMPLATE';
-  const annotations = canAnnotate ? draftAnnotations : returnedList;
+  const annotations = canDecide ? draftAnnotations : returnedList;
 
   const scanAtt = getScanPdfAttachment(ver);
   const chosenMode = previewModeByVersion[ver.id];
@@ -214,7 +223,9 @@ export function VerificationDetailView({ versionId }) {
           onModeChange={(nextMode) => setPreviewModeByVersion((prev) => ({ ...prev, [ver.id]: nextMode }))}
           annotations={annotations}
           canAnnotate={canAnnotate}
-          onChangeAnnotations={setDraftAnnotations}
+          canAnnotatePdf={Boolean(canDecide && scanAtt?.id)}
+          showReturnedDetails={!canDecide}
+          onChangeAnnotations={saving ? undefined : setDraftAnnotations}
           footer={
             ver.attachments?.length ? (
               <ul className="file-pickers">

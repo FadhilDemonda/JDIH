@@ -123,9 +123,32 @@ async function run() {
   assert.equal((await send(fileRoute + '/' + uploadId, part)).body.ready, true);
   assert.equal((await send(fileRoute + '/' + uploadId, part)).body.offset, pdf.length);
   await send('versions/' + imported + '/submit', { method: 'POST', cookie: coord });
+  const { body: { submitted_at: submittedAt } } = await send('versions/' + imported, { cookie: coord });
+  const scanNote = { kind: 'PDF', fileId: uploadId, page: 1, box: [0.15, 0.2, 0.7, 0.4], note: 'Perjelas tabel.' };
+  const returnScan = (annotations, status = 200) => send('versions/' + imported + '/review', {
+    method: 'POST', cookie: manager, status,
+    body: { aksi: 'KEMBALIKAN', submitted_at: submittedAt, annotations },
+  });
+  await returnScan([{ ...scanNote, box: [0.7, 0.2, 0.15, 0.4] }], 422);
+  await returnScan([{ ...scanNote, fileId: 'att-lain' }], 409);
+  await returnScan([scanNote, { ...scanNote, box: null, note: 'Tinjau ulang halaman.' }]);
+  const { body: reviewState } = await send('state', { cookie: coord });
+  const scanReview = reviewState.reviewLogs.find((log) => log.version_id === imported && log.aksi === 'KEMBALIKAN');
+  assert.deepEqual(scanReview.annotations[0], scanNote);
+  assert.equal(scanReview.annotations[1].box, null);
+  await send(fileRoute + '/scan', { method: 'DELETE', cookie: coord });
+  await send(fileRoute + '/scan', { cookie: coord, status: 404 });
+  assert.deepEqual(await send(fileRoute + '/' + uploadId, { cookie: coord, raw: true }), pdf);
+  const replacement = Buffer.concat([pdf, Buffer.from('\n%pengganti\n')]);
+  const { body: { uploadId: replacementId } } = await send(fileRoute, { method: 'POST', cookie: coord,
+    body: { name: 'pengganti.pdf', size: replacement.length } });
+  await send(fileRoute + '/' + replacementId, { ...part, body: replacement });
+  await send('versions/' + imported + '/submit', { method: 'POST', cookie: coord });
   await send('versions/' + imported + '/review', { method: 'POST', cookie: manager, body: { aksi: 'SETUJUI' } });
-  assert.deepEqual(await send(fileRoute + '/pdf?download=1', { cookie: staff, raw: true }), pdf);
-  console.log('Lulus unggah PDF, pengulangan potongan, dan unduh PDF asli.');
+  assert.deepEqual(await send(fileRoute + '/pdf?download=1', { cookie: staff, raw: true }), replacement);
+  assert.deepEqual(await send(fileRoute + '/' + uploadId, { cookie: manager, raw: true }), pdf);
+  await send(fileRoute + '/' + uploadId, { cookie: staff, status: 404 });
+  console.log('Lulus unggah PDF, catatan kotak/halaman, arsip PDF koreksi, dan akses berkas asli.');
 
   // Verifikasi PDF non-SPO (cat-kebijakan) dan unggah PDF hasil scan pada dokumen TEMPLATE (draf & terbit)
   const { body: { versionId: kebVer } } = await send('documents', { method: 'POST', cookie: coord,

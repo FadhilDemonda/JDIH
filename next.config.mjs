@@ -4,6 +4,7 @@ export default {
   serverExternalPackages: ['@react-pdf/renderer'],
   outputFileTracingIncludes: {
     '/*': ['./mockup/data.js', './mockup/assets/logo-rs-annisa.png'],
+    '/pdf-assets/**': ['./node_modules/pdfjs-dist/{cmaps,standard_fonts,wasm}/**/*'],
   },
   async headers() {
     return [

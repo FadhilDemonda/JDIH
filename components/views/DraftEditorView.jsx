@@ -79,7 +79,12 @@ export function DraftEditorView({ versionId }) {
     return () => clearTimeout(previewTimerRef.current);
   }, [draft]);
 
-  const annotations = useMemo(() => (ver ? returnedAnnotations(state, ver) : []), [state, ver]);
+  const annotations = useMemo(() => {
+    if (!ver) return [];
+    if (ver.status === 'DIKEMBALIKAN') return returnedAnnotations(state, ver);
+    return state.reviewLogs.findLast((log) => log.version_id === ver.id && log.aksi === 'KEMBALIKAN')
+      ?.annotations?.filter((note) => note.kind === 'PDF') || [];
+  }, [state, ver]);
 
   useLeaveProtection(authorized && (dirtyDraft || uploadState.status === 'UPLOADING'), async () => {
     if (saving || uploadState.status === 'UPLOADING') {

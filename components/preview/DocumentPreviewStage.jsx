@@ -6,6 +6,7 @@ import { Icon } from '@/components/ui/Icon';
 import { fileUrl } from '@/lib/api';
 import { getScanPdfAttachment } from '@/lib/domain';
 import { A4Sheet } from './A4Sheet';
+import { ScanReviewViewer } from './ScanReviewViewer';
 
 function annotationTarget(element) {
   return {
@@ -35,14 +36,14 @@ export function AnnotationList({ annotations, jump = false, editable = false, on
   return (
     <ol className="review-notes">
       {annotations.map((item, index) => (
-        <li key={`${item.field}-${item.index ?? 'x'}-${index}`}>
-          <blockquote>{item.quote}</blockquote>
+        <li key={`${item.field || item.fileId}-${item.index ?? item.page ?? 'x'}-${index}`}>
+          {item.kind === 'PDF' ? <strong>Halaman {item.page} · PDF</strong> : <blockquote>{item.quote}</blockquote>}
           <p>{item.note}</p>
           {jump || editable ? (
             <div className="review-note-actions">
               {jump ? (
                 <button type="button" className="btn btn-ghost btn-compact" onClick={() => onJump?.(index)}>
-                  Lihat sorotan
+                  {item.kind === 'PDF' ? `Buka halaman ${item.page}` : 'Lihat sorotan'}
                 </button>
               ) : null}
               {editable ? (
@@ -86,6 +87,7 @@ export function DocumentPreviewStage({
   annotations = [],
   showReturnedDetails = false,
   canAnnotate = false,
+  canAnnotatePdf = false,
   onChangeAnnotations,
   footer = null,
 }) {
@@ -94,12 +96,21 @@ export function DocumentPreviewStage({
   const previewRef = useRef(null);
   const pencilRef = useRef(null);
   const [armed, setArmed] = useState(false);
+  const [scanTarget, setScanTarget] = useState(null);
+  const [scanPage, setScanPage] = useState(1);
+  const [textTarget, setTextTarget] = useState(null);
   const draggingRef = useRef(false);
   const timerRef = useRef(null);
   const recentSelectionRef = useRef(null);
 
   const scanAtt = getScanPdfAttachment(version);
-  const scanUrl = scanAtt?.id ? `${fileUrl(version, 'scan')}?v=${encodeURIComponent(scanAtt.id)}` : null;
+  const markedFile = scanTarget && annotations[scanTarget.index];
+  const activeFileId = markedFile?.kind === 'PDF' && markedFile.fileId === scanTarget.fileId
+    ? markedFile.fileId : scanAtt?.id;
+  const viewingArchived = Boolean(activeFileId && activeFileId !== scanAtt?.id);
+  const scanUrl = activeFileId ? fileUrl(version, activeFileId) : null;
+  const useScanReview = canAnnotatePdf || annotations.some((note) => note.kind === 'PDF');
+  const canMarkScan = canAnnotatePdf && !viewingArchived && Boolean(onChangeAnnotations);
 
   const jumpToMark = useCallback((index) => {
     const mark = stageRef.current?.querySelector(`[data-review-marks~="${index}"]`);
@@ -113,10 +124,49 @@ export function DocumentPreviewStage({
     mark.scrollIntoView({ block: 'center', behavior: reduced ? 'instant' : 'smooth' });
   }, [showToast]);
 
+  useEffect(() => {
+    if (mode !== 'CURRENT' || textTarget === null) return;
+    jumpToMark(textTarget);
+    setTextTarget(null);
+  }, [jumpToMark, mode, textTarget]);
+
+  function jumpToAnnotation(index) {
+    const item = annotations[index];
+    if (item.kind === 'PDF') {
+      setScanTarget({ index, fileId: item.fileId });
+      setScanPage(item.page);
+      onModeChange('SCAN');
+      return;
+    }
+    if (mode === 'CURRENT') jumpToMark(index);
+    else {
+      setTextTarget(index);
+      onModeChange('CURRENT');
+    }
+  }
+
+  async function editPdfNote(item, index = null) {
+    if (index === null && annotations.length >= 50) {
+      showToast('Maksimal 50 catatan untuk satu pemeriksaan.', 'error');
+      return;
+    }
+    const answer = await openDialog({
+      title: index === null ? 'Tambah Catatan PDF' : 'Edit Catatan PDF',
+      body: <p>Halaman {item.page} · {item.box ? 'Area yang ditandai' : 'Seluruh halaman'}</p>,
+      confirmLabel: 'Simpan Catatan',
+      requireNote: true,
+      noteMaxLength: 500,
+      noteValue: item.note || '',
+    });
+    if (!answer) return;
+    const note = { ...item, note: answer.note };
+    onChangeAnnotations?.(index === null ? [...annotations, note] : annotations.map((current, i) => i === index ? note : current));
+  }
+
   const openNoteModal = useCallback(async (selection, editIndex = null) => {
     const editing = editIndex !== null;
-    if (!editing && annotations.length >= 20) {
-      showToast('Maksimal 20 catatan sorotan.', 'error');
+    if (!editing && (annotations.length >= 50 || annotations.filter((note) => note.kind !== 'PDF').length >= 20)) {
+      showToast('Maksimal 20 sorotan teks dan 50 catatan untuk satu pemeriksaan.', 'error');
       return;
     }
     if (selection?.quote?.length > 350) {
@@ -250,7 +300,7 @@ export function DocumentPreviewStage({
     };
   }, [armed, canAnnotate, mode, openNoteModal]);
 
-  const showAnnotationToolbar = canAnnotate && mode === 'CURRENT';
+  const showAnnotationToolbar = canAnnotate && mode === 'CURRENT' && Boolean(onChangeAnnotations);
 
   return (
     <section ref={stageRef} id={id} className="pdf-stage" aria-label={ariaLabel}>
@@ -279,7 +329,7 @@ export function DocumentPreviewStage({
       {showReturnedDetails && annotations.length > 0 ? (
         <details className="review-annotation-panel" open>
           <summary>{annotations.length} catatan pada pratinjau</summary>
-          <AnnotationList annotations={annotations} jump onJump={jumpToMark} />
+          <AnnotationList annotations={annotations} jump onJump={jumpToAnnotation} />
         </details>
       ) : null}
 
@@ -303,8 +353,8 @@ export function DocumentPreviewStage({
                   setArmed(false);
                   return;
                 }
-                if (annotations.length >= 20) {
-                  showToast('Maksimal 20 catatan sorotan.', 'error');
+                if (annotations.length >= 50 || annotations.filter((note) => note.kind !== 'PDF').length >= 20) {
+                  showToast('Maksimal 20 sorotan teks dan 50 catatan untuk satu pemeriksaan.', 'error');
                   return;
                 }
                 const sel = readAnnotationSelection(previewRef.current) || recentSelectionRef.current;
@@ -332,17 +382,25 @@ export function DocumentPreviewStage({
             annotations={annotations}
             jump
             editable
-            onJump={jumpToMark}
-            onEdit={(idx) => openNoteModal(annotations[idx], idx)}
+            onJump={jumpToAnnotation}
+            onEdit={(idx) => annotations[idx].kind === 'PDF' ? editPdfNote(annotations[idx], idx) : openNoteModal(annotations[idx], idx)}
             onRemove={(idx) => {
+              setScanTarget(null);
               onChangeAnnotations?.(annotations.filter((_, i) => i !== idx));
               pencilRef.current?.focus();
             }}
           />
         </div>
-      ) : canAnnotate && annotations.length > 0 ? (
+      ) : (canAnnotate || canAnnotatePdf) && annotations.length > 0 ? (
         <div className="review-annotation-panel">
-          <p className="field-help">{annotations.length} catatan sorotan belum dikirim. Buka tab Pratinjau Dokumen untuk melihatnya.</p>
+          <p className="field-help">{annotations.length} catatan belum dikirim.</p>
+          <AnnotationList annotations={annotations} jump editable={Boolean(onChangeAnnotations)} onJump={jumpToAnnotation}
+            onEdit={(idx) => annotations[idx].kind === 'PDF' ? editPdfNote(annotations[idx], idx) : openNoteModal(annotations[idx], idx)}
+            onRemove={(idx) => {
+              setScanTarget(null);
+              onChangeAnnotations?.(annotations.filter((_, index) => index !== idx));
+            }}
+          />
         </div>
       ) : null}
 
@@ -352,12 +410,22 @@ export function DocumentPreviewStage({
         ) : scanUrl ? (
           <>
             <div className="scan-preview-actions">
-              <span className="tabular">{scanAtt?.nama || 'Dokumen_Scan.pdf'}</span>
+              <span className="tabular">{viewingArchived ? 'PDF yang diperiksa sebelumnya' : scanAtt?.nama || 'Dokumen_Scan.pdf'}</span>
+              {viewingArchived ? (
+                <button type="button" className="btn btn-secondary btn-compact"
+                  onClick={() => { setScanTarget(null); setScanPage(1); }}>Kembali ke PDF Terbaru</button>
+              ) : null}
               <a href={scanUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-compact">
                 Buka Tab Baru
               </a>
             </div>
-            <iframe className="pdf-frame" title="Pratinjau PDF Hasil Scan" src={scanUrl} />
+            {useScanReview ? (
+              <ScanReviewViewer key={activeFileId} url={scanUrl} page={scanPage} onPageChange={setScanPage}
+                markers={annotations.flatMap((note, index) => note.kind === 'PDF' && note.fileId === activeFileId ? [{ note, index }] : [])}
+                selected={scanTarget}
+                onAdd={canMarkScan ? (page, box) => editPdfNote({ kind: 'PDF', fileId: activeFileId, page, box }) : undefined}
+              />
+            ) : <iframe className="pdf-frame" title="Pratinjau PDF Hasil Scan" src={scanUrl} />}
           </>
         ) : (
           <div className="empty-state scan-empty-state">

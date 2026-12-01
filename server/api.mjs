@@ -376,10 +376,20 @@ function reviewLog(data, version, user, action, note = '', annotations = []) {
 
 function validateAnnotations(version, value) {
   if (value === undefined) return [];
-  invalid(Array.isArray(value) && value.length <= 20, 'Maksimal 20 catatan sorotan.');
-  invalid(!value.length || version.metode === 'TEMPLATE', 'Sorotan tersedia untuk dokumen dari template.');
-  return value.map((item) => {
+  invalid(Array.isArray(value) && value.length <= 50, 'Maksimal 50 catatan untuk satu pemeriksaan.');
+  const annotations = value.map((item) => {
     invalid(item && typeof item === 'object', 'Catatan sorotan tidak valid.');
+    if (item.kind === 'PDF') {
+      const { fileId, page, box, note } = item;
+      conflict(version.attachments.some((file) => file.kind === 'PDF' && file.id === fileId),
+        'PDF yang diperiksa sudah berubah. Muat ulang pengajuan.');
+      invalid(Number.isSafeInteger(page) && page > 0, 'Halaman catatan PDF tidak valid.');
+      invalid(box === null || (Array.isArray(box) && box.length === 4 &&
+        box.every((value) => Number.isFinite(value) && value >= 0 && value <= 1) &&
+        box[0] < box[2] && box[1] < box[3]), 'Area catatan PDF tidak valid.');
+      return { kind: 'PDF', fileId, page, box, note: textField(note, 'Catatan PDF', 500) };
+    }
+    invalid(version.metode === 'TEMPLATE', 'Sorotan teks tersedia untuk dokumen dari template.');
     const { field, index, start, end, quote, note } = item;
     const source = ['judul', 'nomor', 'revisi_label'].includes(field)
       ? version[field]
@@ -392,6 +402,14 @@ function validateAnnotations(version, value) {
       'Teks yang disorot sudah berubah. Muat ulang pengajuan.');
     return { field, index, start, end, quote, note: textField(note, 'Catatan sorotan', 500) };
   });
+  invalid(annotations.filter((note) => note.kind !== 'PDF').length <= 20, 'Maksimal 20 sorotan teks.');
+  invalid(JSON.stringify(annotations).length <= 45000, 'Catatan terlalu panjang. Ringkas sebelum mengirim.');
+  return annotations;
+}
+
+function hasPdfReviewNote(data, versionId, fileId) {
+  return data.reviewLogs.some((log) => log.version_id === versionId &&
+    log.annotations?.some((note) => note.kind === 'PDF' && note.fileId === fileId));
 }
 
 function documentLog(data, doc, user, action, reason = '') {
@@ -1029,8 +1047,11 @@ async function versionFiles(data, user, version, doc, method, id, input, request
       return new Response(stream, { headers: fileHeaders('application/pdf', name, download) });
     }
     const selected = (id === 'pdf' || id === 'scan') ? version.attachments.find((file) => file.kind === 'PDF')?.id : id;
-    const file = data.uploads.find((entry) => entry.id === selected && entry.versionId === version.id && entry.ready
-      && version.attachments.some((attachment) => attachment.id === entry.id));
+    const attached = version.attachments.some((attachment) => attachment.id === selected);
+    const canReadReviewedPdf = !attached && (hasRole(data, user, 'KOORDINATOR', doc.unit_id) ||
+      canReview(data, user, version, doc)) && hasPdfReviewNote(data, version.id, selected);
+    const file = (attached || canReadReviewedPdf) &&
+      data.uploads.find((entry) => entry.id === selected && entry.versionId === version.id && entry.ready);
     requireThat(file, 404, id === 'scan' ? 'Berkas PDF hasil scan belum tersedia.' : 'Berkas tidak ditemukan.');
     return new Response(await fileStream(file), { headers: fileHeaders(file.mime, file.nama, download, file.size) });
   }
@@ -1088,11 +1109,12 @@ async function versionFiles(data, user, version, doc, method, id, input, request
     requireThat(attachment, 404, 'Berkas tidak ditemukan.');
     conflict(isEditableDraft || (isApprovedTemplate && attachment.kind === 'PDF'), 'Versi terkunci.');
     const uploadEntry = data.uploads.find((entry) => entry.id === attachment.id && entry.versionId === version.id);
-    if (cloudEnabled && uploadEntry?.drive_id) {
+    const keepForReview = hasPdfReviewNote(data, version.id, attachment.id);
+    if (!keepForReview && cloudEnabled && uploadEntry?.drive_id) {
       await trashCloudFile(uploadEntry.drive_id);
     }
     version.attachments = version.attachments.filter((file) => file.id !== attachment.id);
-    data.uploads = data.uploads.filter((entry) => entry.id !== attachment.id);
+    if (!keepForReview) data.uploads = data.uploads.filter((entry) => entry.id !== attachment.id);
     if (isApprovedTemplate) documentLog(data, doc, user, 'HAPUS_SCAN', attachment.nama);
     return { version: safeVersion(version) };
   }
