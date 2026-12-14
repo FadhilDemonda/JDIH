@@ -4,8 +4,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { Icon } from '@/components/ui/Icon';
 import { RowMenu } from '@/components/ui/RowMenu';
 import { getCurrentUser, getUnit, getUser } from '@/lib/domain';
+
+const UNASSIGNED_FILTER = '__unassigned__';
 
 export function AdminAssignmentsView({ peran }) {
   const router = useRouter();
@@ -21,6 +24,8 @@ export function AdminAssignmentsView({ peran }) {
 
   const [selectedUserId, setSelectedUserId] = useState('');
   const [selectedUnitId, setSelectedUnitId] = useState('');
+  const [unitFilter, setUnitFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     if (!allowed) router.replace('/403');
@@ -39,6 +44,24 @@ export function AdminAssignmentsView({ peran }) {
     [state.userUnits, peran]
   );
 
+  const unassignedUnits = useMemo(() => {
+    const assignedUnitIds = new Set(assignments.map((a) => a.unit_id));
+    return activeUnits.filter((u) => !assignedUnitIds.has(u.id));
+  }, [activeUnits, assignments]);
+
+  const isUnassignedFilter = unitFilter === UNASSIGNED_FILTER;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredUnassignedUnits = useMemo(() => {
+    if (!normalizedQuery) return unassignedUnits;
+    return unassignedUnits.filter((u) => `${u.kode || ''} ${u.nama}`.toLowerCase().includes(normalizedQuery));
+  }, [unassignedUnits, normalizedQuery]);
+
+  const totalAssignedUsers = useMemo(
+    () => new Set(assignments.map((a) => a.user_id)).size,
+    [assignments]
+  );
+
   const grouped = useMemo(() => {
     const groupedMap = new Map();
     assignments.forEach((a) => {
@@ -47,10 +70,20 @@ export function AdminAssignmentsView({ peran }) {
       if (!groupedMap.has(a.user_id)) {
         groupedMap.set(a.user_id, { userId: a.user_id, user: u, entries: [] });
       }
-      groupedMap.get(a.user_id).entries.push({ id: a.id, unitName: un ? un.nama : '-' });
+      groupedMap.get(a.user_id).entries.push({
+        id: a.id,
+        unitKode: un ? un.kode : '',
+        unitName: un ? un.nama : '-',
+      });
     });
-    return Array.from(groupedMap.values());
-  }, [assignments, state]);
+    const all = Array.from(groupedMap.values());
+    if (!normalizedQuery) return all;
+    return all.filter((g) => {
+      const userText = `${g.user?.nama || ''} ${g.user?.nik || ''}`.toLowerCase();
+      const unitText = g.entries.map((e) => `${e.unitKode} ${e.unitName}`).join(' ').toLowerCase();
+      return userText.includes(normalizedQuery) || unitText.includes(normalizedQuery);
+    });
+  }, [assignments, state, normalizedQuery]);
 
   if (!allowed) return null;
 
@@ -90,6 +123,18 @@ export function AdminAssignmentsView({ peran }) {
     }
     return menuItems;
   }
+
+  function handlePickUnassignedUnit(unitId) {
+    setSelectedUnitId(unitId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function resetFilters() {
+    setUnitFilter('');
+    setSearchQuery('');
+  }
+
+  const hasActiveFilter = Boolean(unitFilter || normalizedQuery);
 
   return (
     <>
@@ -137,10 +182,135 @@ export function AdminAssignmentsView({ peran }) {
 
       <section className="surface-panel">
         <h2 className="section-heading">
-          Daftar Penugasan Aktif ({grouped.length} {isKoor ? 'Koordinator/SPV' : 'Manajer'} · {assignments.length} Unit)
+          Daftar Penugasan Aktif ({totalAssignedUsers} {isKoor ? 'Koordinator/SPV' : 'Manajer'} · {assignments.length} Unit)
         </h2>
 
-        <div className="responsive-table-region">
+        <div className="filter-subrow">
+          <div className="filter-subrow-right" style={{ flex: '1 1 420px' }}>
+            <div className="field admin-search-field">
+              <label htmlFor="assign-search">Cari nama, NIK, atau unit</label>
+              <input
+                id="assign-search"
+                className="input"
+                type="search"
+                value={searchQuery}
+                placeholder="Contoh: Dyah, 0455, MUTU"
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <div className="field" style={{ flex: '0 1 260px', minWidth: 200 }}>
+              <label id="lbl-assign-unit-filter" htmlFor="assign-unit-filter">Filter unit kerja</label>
+              <CustomSelect
+                id="assign-unit-filter"
+                ariaLabelledBy="lbl-assign-unit-filter"
+                value={unitFilter}
+                options={[
+                  { value: '', label: 'Semua unit kerja' },
+                  { value: UNASSIGNED_FILTER, label: `Belum ada penugasan (${unassignedUnits.length} unit)` },
+                ]}
+                onChange={setUnitFilter}
+              />
+            </div>
+          </div>
+          <div className="filter-subrow-right">
+            <span className="tabular meta-label-sm">
+              {isUnassignedFilter
+                ? `Menampilkan ${filteredUnassignedUnits.length} dari ${unassignedUnits.length} unit belum ditugaskan`
+                : `Menampilkan ${grouped.length} dari ${totalAssignedUsers} ${isKoor ? 'Koordinator/SPV' : 'Manajer'}`}
+            </span>
+            {hasActiveFilter && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={resetFilters}>
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isUnassignedFilter ? (
+          filteredUnassignedUnits.length === 0 ? (
+            <div className="empty-state">
+              <Icon name={normalizedQuery ? 'building' : 'check'} />
+              <h3>{normalizedQuery ? 'Unit tidak ditemukan' : 'Semua unit sudah memiliki penugasan'}</h3>
+              <p>
+                {normalizedQuery
+                  ? 'Ubah kata kunci pencarian kode atau nama unit.'
+                  : `Seluruh unit kerja aktif sudah memiliki ${isKoor ? 'Koordinator/SPV' : 'Manajer'}.`}
+              </p>
+              <button type="button" className="btn btn-secondary" onClick={resetFilters}>
+                {normalizedQuery ? 'Reset filter' : 'Tampilkan semua unit'}
+              </button>
+            </div>
+          ) : (
+            <div className="responsive-table-region">
+              <div className="table-wrap responsive-table">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Kode</th>
+                      <th>Unit Kerja</th>
+                      <th className="col-actions">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredUnassignedUnits.map((u) => (
+                      <tr key={u.id}>
+                        <td className="tabular">{u.kode || '-'}</td>
+                        <td>{u.nama}</td>
+                        <td className="col-actions">
+                          <div className="table-actions">
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => handlePickUnassignedUnit(u.id)}
+                            >
+                              Tetapkan
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <ul className="responsive-cards" role="list">
+                {filteredUnassignedUnits.map((u) => (
+                  <li key={u.id} className="responsive-card">
+                    <div className="responsive-card-head">
+                      <h3>{u.nama}</h3>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handlePickUnassignedUnit(u.id)}
+                      >
+                        Tetapkan
+                      </button>
+                    </div>
+                    <dl>
+                      <div><dt>Kode</dt><dd className="tabular">{u.kode || '-'}</dd></div>
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        ) : grouped.length === 0 ? (
+          <div className="empty-state">
+            <Icon name="users" />
+            <h3>{normalizedQuery ? 'Penugasan tidak ditemukan' : 'Belum ada penugasan aktif'}</h3>
+            <p>
+              {normalizedQuery
+                ? 'Ubah kata kunci pencarian nama, NIK, atau unit kerja.'
+                : `Tambahkan penugasan ${isKoor ? 'Koordinator/SPV' : 'Manajer'} menggunakan formulir di atas.`}
+            </p>
+            {normalizedQuery && (
+              <button type="button" className="btn btn-secondary" onClick={resetFilters}>
+                Reset pencarian
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="responsive-table-region">
           <div className="table-wrap responsive-table">
             <table className="data-table">
               <thead>
@@ -189,6 +359,7 @@ export function AdminAssignmentsView({ peran }) {
             ))}
           </ul>
         </div>
+        )}
       </section>
     </>
   );
