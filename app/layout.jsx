@@ -4,7 +4,7 @@ import { JdihProvider } from '@/components/providers/JdihProvider';
 export const metadata = {
   title: 'JDIH RS AN-NISA - Jaringan Dokumentasi dan Informasi Hukum',
   description: 'Repositori Regulasi Internal RS AN-NISA Tangerang',
-  icons: { icon: '/assets/logo-rs-annisa.png' },
+  icons: { icon: '/assets/logo-jdih-opt4-layers.svg' },
 };
 
 export default function RootLayout({ children }) {
