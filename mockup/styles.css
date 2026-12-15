@@ -1607,8 +1607,10 @@ body {
 }
 
 .scan-review-frame {
+  min-height: 360px;
   max-height: 75vh;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .scan-review-page {
@@ -1620,6 +1622,11 @@ body {
   display: block;
   width: 100%;
   height: auto;
+}
+
+.scan-review-page.is-loading canvas {
+  opacity: 0.72;
+  transition: opacity 120ms ease;
 }
 
 .scan-review-box,

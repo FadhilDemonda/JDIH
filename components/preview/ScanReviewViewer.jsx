@@ -22,6 +22,8 @@ export function ScanReviewViewer({ url, page, onPageChange, markers, selected, o
   const frameRef = useRef(null);
   const selectedMarkRef = useRef(null);
   const dragRef = useRef(null);
+  const lastPageRef = useRef(null);
+  const selectedOnPageRef = useRef(false);
   const [pdf, setPdf] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [pageError, setPageError] = useState(false);
@@ -36,6 +38,11 @@ export function ScanReviewViewer({ url, page, onPageChange, markers, selected, o
   useEffect(() => {
     let active = true;
     let task;
+    setPdf(null);
+    setReadyPage(null);
+    setLoadError(false);
+    setPageError(false);
+    lastPageRef.current = null;
     async function load() {
       try {
         const pdfjs = await import('pdfjs-dist');
@@ -65,7 +72,11 @@ export function ScanReviewViewer({ url, page, onPageChange, markers, selected, o
 
   useEffect(() => {
     const frame = frameRef.current;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
+    if (!frame) return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.floor(entry.contentRect.width);
+      if (next > 0) setWidth((prev) => (prev === next ? prev : next));
+    });
     observer.observe(frame);
     return () => observer.disconnect();
   }, []);
@@ -78,11 +89,14 @@ export function ScanReviewViewer({ url, page, onPageChange, markers, selected, o
     dragRef.current = null;
   }, [page]);
 
+  const selectedOnPage = Boolean(selected && markers.some((m) => m.index === selected.index && m.note.page === page));
+  selectedOnPageRef.current = selectedOnPage;
+
   useEffect(() => {
     if (!pdf || !width || page < 1 || page > pdf.numPages) return undefined;
     let active = true;
     let renderTask;
-    setReadyPage(null);
+    let buffer;
     setPageError(false);
     async function render() {
       try {
@@ -91,14 +105,31 @@ export function ScanReviewViewer({ url, page, onPageChange, markers, selected, o
         const natural = pdfPage.getViewport({ scale: 1 });
         const viewport = pdfPage.getViewport({ scale: width * zoom / 100 / natural.width });
         const density = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(8000000 / (viewport.width * viewport.height)));
-        const canvas = canvasRef.current;
-        canvas.width = Math.floor(viewport.width * density);
-        canvas.height = Math.floor(viewport.height * density);
-        renderTask = pdfPage.render({ canvas, viewport, transform: [density, 0, 0, density, 0, 0] });
+        buffer = document.createElement('canvas');
+        buffer.width = Math.max(1, Math.floor(viewport.width * density));
+        buffer.height = Math.max(1, Math.floor(viewport.height * density));
+        renderTask = pdfPage.render({ canvas: buffer, viewport, transform: [density, 0, 0, density, 0, 0] });
         await renderTask.promise;
-        if (active) setReadyPage(page);
-      } catch {
-        if (active) setPageError(true);
+        if (!active) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        canvas.width = buffer.width;
+        canvas.height = buffer.height;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(buffer, 0, 0);
+        const pageChanged = lastPageRef.current !== null && lastPageRef.current !== page;
+        lastPageRef.current = page;
+        if (pageChanged && frameRef.current && !selectedOnPageRef.current) {
+          frameRef.current.scrollTop = 0;
+        }
+        setReadyPage(page);
+      } catch (err) {
+        if (active && err?.name !== 'RenderingCancelledException') setPageError(true);
+      } finally {
+        if (buffer) {
+          buffer.width = 0;
+          buffer.height = 0;
+        }
       }
     }
     void render();
@@ -108,14 +139,16 @@ export function ScanReviewViewer({ url, page, onPageChange, markers, selected, o
     };
   }, [pdf, page, width, zoom]);
 
-  const ready = readyPage === page && !pageError;
-  const invalidPage = pdf && page > pdf.numPages;
+  const hasRendered = readyPage !== null;
+  const invalidPage = Boolean(pdf && (page < 1 || page > pdf.numPages));
+  const ready = readyPage === page && !pageError && !loadError && !invalidPage;
+  const isSwitching = hasRendered && !ready && !loadError && !pageError && !invalidPage;
 
   useEffect(() => {
-    if (!ready || !selected) return;
+    if (!ready || !selectedOnPage) return;
     const target = selectedMarkRef.current || frameRef.current;
-    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [ready, selected]);
+    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [ready, selected, selectedOnPage]);
 
   function endDrawing() {
     dragRef.current = null;
@@ -162,12 +195,16 @@ export function ScanReviewViewer({ url, page, onPageChange, markers, selected, o
       {drawing || hint ? <p className="field-help" role="status">{hint || 'Tarik kotak di sekeliling bagian yang perlu diperbaiki.'}</p> : null}
       {loadError || pageError || invalidPage ? (
         <p role="alert">{invalidPage ? 'Halaman catatan tidak tersedia pada berkas ini.' : 'PDF tidak dapat ditampilkan. Coba Buka Tab Baru.'}</p>
-      ) : !ready ? <p role="status">Memuat halaman PDF…</p> : null}
-      <div className="scan-review-frame" ref={frameRef}>
-        <div className="scan-review-page" style={{ width: width * zoom / 100 }} hidden={!ready}>
-          <canvas ref={canvasRef} role="img" aria-label={`Halaman ${page} dari ${pdf?.numPages || 0}`} />
+      ) : !hasRendered ? <p role="status">Memuat halaman PDF…</p> : null}
+      <div className="scan-review-frame" ref={frameRef} aria-busy={isSwitching}>
+        <div
+          className={`scan-review-page${isSwitching ? ' is-loading' : ''}`}
+          style={{ width: width * zoom / 100 }}
+          hidden={!hasRendered || loadError || pageError || invalidPage}
+        >
+          <canvas ref={canvasRef} role="img" aria-label={`Halaman ${readyPage || page} dari ${pdf?.numPages || 0}`} />
           {markers.map(({ note, index }) => {
-            if (note.page !== page || !note.box) return null;
+            if (note.page !== readyPage || !note.box) return null;
             const active = selected?.index === index;
             return <span key={index} ref={active ? selectedMarkRef : null} aria-hidden="true"
               className={`scan-review-box${active ? ' selected' : ''}`} style={markerStyle(note.box)} />;
