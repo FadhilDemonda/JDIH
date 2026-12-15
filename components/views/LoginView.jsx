@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { Icon } from '@/components/ui/Icon';
@@ -172,6 +173,17 @@ export function LoginView() {
               </div>
             </div>
           </form>
+
+          <div className="login-public-access">
+            <div className="login-divider"><span>Atau</span></div>
+            <Link href="/dokumen" id="guest-documents-link" className="btn btn-secondary btn-full">
+              <Icon name="doc" size={17} />
+              <span>Lihat Daftar Dokumen</span>
+            </Link>
+            <p className="field-help" style={{ textAlign: 'center', marginTop: '6px' }}>
+              Untuk Staf &amp; Surveior melihat daftar SPO dan regulasi yang telah diterbitkan.
+            </p>
+          </div>
         </div>
 
         <div className="meta-label-sm" style={{ textAlign: 'center' }}>

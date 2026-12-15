@@ -691,6 +691,25 @@ async function run() {
   const { body: finalCats } = await send('admin/categories', { cookie: admin });
   assert(!finalCats.items.some((c) => c.id === tempCatId));
   console.log('Lulus CRUD jenis dokumen, versi template snapshot, mode unggah PDF tunggal, nonaktif, dan hapus.');
+
+  // Public read-only access without login (Staf / Surveior)
+  await send(changeStatus, { method: 'POST', cookie: coord, body: { status_aktif: 'TIDAK_AKTIF', alasan: 'Uji publik.' } });
+  const { body: pubState } = await send('public/state');
+  assert.equal(pubState.currentUserId, null);
+  assert.deepEqual(pubState.reviewLogs, []);
+  assert.deepEqual(pubState.notifications, []);
+  assert.deepEqual(pubState.userUnits, []);
+  assert(pubState.documents.some((doc) => doc.versions?.length || doc.id));
+  assert(!pubState.documents.some((doc) => doc.id === documentId));
+  assert(!pubState.versions.some((v) => v.id === ppkVer2 || v.status !== 'DISETUJUI'));
+  assert(pubState.users.every((u) => !('nik' in u) && !('password_hash' in u)));
+  const pubPdf = await send('versions/' + imported + '/files/pdf', { raw: true });
+  assert.equal(pubPdf.toString('ascii', 0, 5), '%PDF-');
+  await send('versions/' + ppkVer2 + '/files/pdf', { status: 401 });
+  await send('versions/' + versionId + '/files/pdf', { status: 401 });
+  await send('versions/' + imported + '/files/' + uploadId, { status: 404 });
+  await send(changeStatus, { method: 'POST', cookie: coord, body: { status_aktif: 'AKTIF', alasan: 'Pulihkan.' } });
+  console.log('Lulus akses baca publik tanpa login (dokumen aktif terbit, proteksi draf, nonaktif, dan arsip koreksi).');
 }
 
 try {

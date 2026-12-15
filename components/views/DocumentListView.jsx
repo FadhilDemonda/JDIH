@@ -52,7 +52,7 @@ function filtersFromSearch(search) {
 }
 
 export function DocumentListView({ myUnitsOnly = false }) {
-  const { state, refreshState, setLastListRoute } = useJdih();
+  const { state, loggedIn, refreshState, setLastListRoute } = useJdih();
 
   const searchRef = useRef(null);
   const search = useSyncExternalStore(subscribeToSearch, getSearch, () => '');
@@ -60,6 +60,7 @@ export function DocumentListView({ myUnitsOnly = false }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const listPath = myUnitsOnly ? '/dokumen-unit' : '/dokumen';
   const user = getCurrentUser(state);
+  const effectiveShowInactive = loggedIn && f.showInactive;
 
   useEffect(() => {
     refreshState();
@@ -106,14 +107,14 @@ export function DocumentListView({ myUnitsOnly = false }) {
     return state.documents
       .map((doc) => {
         if (myUnitsOnly && !myUnitIds.includes(doc.unit_id)) return null;
-        if (!f.showInactive && doc.status_aktif !== 'AKTIF') return null;
+        if (!effectiveShowInactive && doc.status_aktif !== 'AKTIF') return null;
         if (effectiveUnitId && doc.unit_id !== effectiveUnitId) return null;
         const pub = getPrimaryPublishedVersion(state, doc.id);
         if (!pub) return null;
         return { doc, version: pub.version, eff: pub.eff };
       })
       .filter(Boolean);
-  }, [state, myUnitsOnly, myUnitIds, f.showInactive, effectiveUnitId]);
+  }, [state, myUnitsOnly, myUnitIds, effectiveShowInactive, effectiveUnitId]);
 
   const filtered = useMemo(() => {
     const q = f.q.trim().toLowerCase();
@@ -159,8 +160,8 @@ export function DocumentListView({ myUnitsOnly = false }) {
   const start = (safePage - 1) * f.pageSize;
   const rows = filtered.slice(start, start + f.pageSize);
 
-  const hasActiveFilters = Boolean(f.q.trim() || effectiveUnitId || f.categoryId || f.showInactive);
-  const advancedCount = Number(f.showInactive) + Number(f.sortBy !== 'TERBARU');
+  const hasActiveFilters = Boolean(f.q.trim() || effectiveUnitId || f.categoryId || effectiveShowInactive);
+  const advancedCount = Number(effectiveShowInactive) + Number(f.sortBy !== 'TERBARU');
   const canReset = hasActiveFilters || advancedCount > 0;
 
   const pageTitle = myUnitsOnly ? 'Dokumen Unit Saya' : 'Daftar Dokumen Regulasi';
@@ -177,7 +178,7 @@ export function DocumentListView({ myUnitsOnly = false }) {
       count: publishedDocs.filter(({ doc }) => doc.category_id === c.id).length,
     }))
     .filter(({ cat, count }) => isCategoryActive(cat) || count > 0)
-    .map(({ label, count }) => ({ label, count }));
+    .map(({ label, count }) => ({ label, count, icon: 'doc' }));
 
   const filterCategoryOptions = sortedCategories.filter(
     (c) => isCategoryActive(c) || publishedDocs.some(({ doc }) => doc.category_id === c.id)
@@ -199,26 +200,24 @@ export function DocumentListView({ myUnitsOnly = false }) {
 
   return (
     <>
-      <div className="page-header page-header-with-counts">
+      <div className="page-header">
         <div>
           <h1 className="page-title">{pageTitle}</h1>
           <p className="page-subtitle">{pageSubtitle}</p>
         </div>
-        <div className="page-actions page-count-actions">
-          <details className="document-count-summary">
-            <summary className="btn btn-secondary">
-              Ringkasan per jenis <Icon name="chevronDown" />
-            </summary>
-            <PageCounts label="Jumlah dokumen per jenis" counts={categoryCounts} />
-          </details>
-          {isAnyKoordinator(state, user) ? (
+        {isAnyKoordinator(state, user) ? (
+          <div className="page-actions">
             <Link href="/pengajuan/baru" className="btn btn-primary">
               <Icon name="plus" />
               <span>Buat Dokumen</span>
             </Link>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
       </div>
+
+      {categoryCounts.length > 0 ? (
+        <PageCounts label="Jumlah dokumen per jenis" counts={categoryCounts} cards />
+      ) : null}
 
       <section className="surface-panel" aria-label="Pencarian dan filter">
         <div className={`filter-bar${showUnitFilter ? '' : ' filter-bar-3'}`}>
@@ -310,15 +309,17 @@ export function DocumentListView({ myUnitsOnly = false }) {
             />
           </div>
 
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              id="doc-show-inactive"
-              checked={f.showInactive}
-              onChange={(e) => setFilters((prev) => ({ ...prev, showInactive: e.target.checked, page: 1 }))}
-            />
-            <span>Tampilkan tidak aktif</span>
-          </label>
+          {loggedIn ? (
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                id="doc-show-inactive"
+                checked={f.showInactive}
+                onChange={(e) => setFilters((prev) => ({ ...prev, showInactive: e.target.checked, page: 1 }))}
+              />
+              <span>Tampilkan tidak aktif</span>
+            </label>
+          ) : null}
         </div>
       </section>
 

@@ -537,6 +537,25 @@ body {
   flex-shrink: 0;
 }
 
+.guest-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--bg-muted-row);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .guest-mode-pill {
+    display: none;
+  }
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -2548,6 +2567,27 @@ body {
   max-width: 400px;
   margin: auto;
   padding: 24px 0;
+}
+
+.login-public-access {
+  margin-top: 18px;
+}
+
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
 }
 
 .pass-input-wrap {

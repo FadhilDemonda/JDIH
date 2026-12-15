@@ -292,6 +292,26 @@ function snapshot(data, user) {
   };
 }
 
+function publicSnapshot(data) {
+  const activeDocs = data.documents.filter((doc) => doc.status_aktif === 'AKTIF' && approvedVersions(data, doc).length > 0);
+  const activeDocIds = new Set(activeDocs.map((doc) => doc.id));
+  const versions = data.versions.filter((v) => v.status === APPROVED && activeDocIds.has(v.document_id));
+  const references = new Set(versions.flatMap((v) => [v.created_by, v.approved_by]).filter(Boolean));
+  return {
+    currentUserId: null,
+    today: today(),
+    users: data.users.filter((u) => references.has(u.id)).map((u) => ({ id: u.id, nama: u.nama })),
+    units: data.units.filter((u) => u.is_active).map(({ drive_folder_id, ...unit }) => unit),
+    categories: sortCategories(data.categories.map((category, idx) => normalizeCategory(category, idx))),
+    userUnits: [],
+    documents: activeDocs,
+    versions: versions.map(safeVersion),
+    reviewLogs: [],
+    documentLogs: [],
+    notifications: [],
+  };
+}
+
 function find(list, id, label) {
   const value = list.find((entry) => entry.id === id);
   requireThat(value, 404, label + ' tidak ditemukan.');
@@ -1048,7 +1068,7 @@ async function versionFiles(data, user, version, doc, method, id, input, request
     }
     const selected = (id === 'pdf' || id === 'scan') ? version.attachments.find((file) => file.kind === 'PDF')?.id : id;
     const attached = version.attachments.some((attachment) => attachment.id === selected);
-    const canReadReviewedPdf = !attached && (hasRole(data, user, 'KOORDINATOR', doc.unit_id) ||
+    const canReadReviewedPdf = Boolean(user) && !attached && (hasRole(data, user, 'KOORDINATOR', doc.unit_id) ||
       canReview(data, user, version, doc)) && hasPdfReviewNote(data, version.id, selected);
     const file = (attached || canReadReviewedPdf) &&
       data.uploads.find((entry) => entry.id === selected && entry.versionId === version.id && entry.ready);
@@ -1342,8 +1362,18 @@ export async function handleApi(request, [route, ...parts]) {
         }
         return json({}, 200, { 'Set-Cookie': cookie(request) });
       }
+      if (read && route === 'public' && parts[0] === 'state' && parts.length === 1) {
+        return json(publicSnapshot(data));
+      }
       const user = session && session.expires > now() && data.users.find((u) => u.id === session.userId &&
         u.is_active && session.credential === tokenHash(u.password_hash));
+      if (!user && read && route === 'versions' && parts[1] === 'files' && parts[2]) {
+        const version = data.versions.find((entry) => entry.id === parts[0]);
+        const doc = version && data.documents.find((entry) => entry.id === version.document_id);
+        if (doc && doc.status_aktif === 'AKTIF' && version.status === APPROVED) {
+          return await versionFiles(data, null, version, doc, method, parts[2], input, request, url);
+        }
+      }
       requireThat(user, 401, 'Sesi berakhir. Silakan masuk kembali.');
       if (route === 'auth' && parts[0] === 'password' && method === 'POST') {
         validPassword(input.password);

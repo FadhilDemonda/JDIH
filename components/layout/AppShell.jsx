@@ -65,17 +65,19 @@ export function AppShell({ children }) {
   const notifPopRef = useRef(null);
 
   const user = getCurrentUser(state);
+  const isPublicDocRoute = pathname === '/dokumen' || pathname.startsWith('/dokumen/');
+  const isGuest = !loggedIn || !user;
 
   useEffect(() => {
     if (!loaded) return;
-    if (!loggedIn || !user) {
-      router.replace('/login');
+    if (isGuest) {
+      if (!isPublicDocRoute) router.replace('/login');
       return;
     }
     if (user.must_change_password) {
       router.replace('/ganti-password');
     }
-  }, [loaded, loggedIn, user, router]);
+  }, [loaded, isGuest, isPublicDocRoute, user, router]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -115,7 +117,16 @@ export function AppShell({ children }) {
   }, [mobileMenuOpen, notifOpen]);
 
   const groups = useMemo(() => {
-    if (!user) return [];
+    if (isGuest) {
+      return [
+        {
+          title: 'Regulasi Internal',
+          items: [
+            { href: '/dokumen', label: 'Daftar Dokumen', icon: 'doc', active: isPublicDocRoute },
+          ],
+        },
+      ];
+    }
     const pendingCount = getPendingVerificationCountFor(state, user);
     const draftCount = isAnyKoordinator(state, user)
       ? state.versions.filter((v) => {
@@ -189,7 +200,7 @@ export function AppShell({ children }) {
       items: [{ href: '/profil', label: 'Profil & Keamanan', icon: 'user', active: pathname === '/profil' }],
     });
     return result;
-  }, [state, user, pathname, lastListRoute]);
+  }, [state, user, isGuest, isPublicDocRoute, pathname, lastListRoute]);
 
   useLayoutEffect(() => {
     const nav = navRef.current;
@@ -228,7 +239,7 @@ export function AppShell({ children }) {
     prevPillRef.current = { top: nextTop, scale: nextScale };
   }, [groups, pathname]);
 
-  if (!loaded || !loggedIn || !user || user.must_change_password) {
+  if (!loaded || (isGuest && !isPublicDocRoute) || (!isGuest && user.must_change_password)) {
     return (
       <div className="app-shell auth-only">
         <div className="workspace-frame">
@@ -240,12 +251,14 @@ export function AppShell({ children }) {
     );
   }
 
-  const unreadNotifications = getUnreadNotifications(state, user);
-  const recentNotifications = state.notifications
-    .filter((n) => (user.is_super_admin || n.user_id === user.id) && n.is_relevant)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, 6);
-  const roles = getRolesSummary(state, user);
+  const unreadNotifications = isGuest ? [] : getUnreadNotifications(state, user);
+  const recentNotifications = isGuest
+    ? []
+    : state.notifications
+        .filter((n) => (user.is_super_admin || n.user_id === user.id) && n.is_relevant)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, 6);
+  const roles = isGuest ? [] : getRolesSummary(state, user);
   const nonStafRoles = roles.filter((r) => r !== 'Staf');
   const displayRole = nonStafRoles.length ? nonStafRoles[0] : 'Staf';
 
@@ -373,96 +386,107 @@ export function AppShell({ children }) {
               </span>
             </button>
 
-            <div className="notif-wrapper">
-              <button
-                ref={bellRef}
-                id="notif-bell-btn"
-                className="icon-btn topbar-action-btn"
-                type="button"
-                aria-label="Notifikasi"
-                aria-expanded={notifOpen}
-                aria-controls="notif-popover"
-                onClick={toggleBell}
-              >
-                <Icon name="bell" />
-                <span id="notif-badge" className="notif-badge" hidden={unreadNotifications.length === 0}>
-                  {unreadNotifications.length}
-                </span>
-              </button>
-
-              <div
-                ref={notifPopRef}
-                id="notif-popover"
-                className="notif-popover"
-                role="region"
-                aria-label="Daftar notifikasi terbaru"
-                hidden={!notifOpen}
-              >
-                <div className="notif-popover-header">
-                  <span>Notifikasi Terbaru</span>
+            {isGuest ? (
+              <>
+                <span className="guest-mode-pill" aria-label="Mode baca tanpa login">Mode Baca · Staf / Surveior</span>
+                <Link href="/login" id="guest-login-btn" className="btn btn-primary btn-compact">
+                  Masuk
+                </Link>
+              </>
+            ) : (
+              <>
+                <div className="notif-wrapper">
                   <button
+                    ref={bellRef}
+                    id="notif-bell-btn"
+                    className="icon-btn topbar-action-btn"
                     type="button"
-                    className="btn btn-ghost btn-compact"
-                    onClick={() => writeAction('notifications/read', 'POST', { all: true })}
+                    aria-label="Notifikasi"
+                    aria-expanded={notifOpen}
+                    aria-controls="notif-popover"
+                    onClick={toggleBell}
                   >
-                    Tandai dibaca
+                    <Icon name="bell" />
+                    <span id="notif-badge" className="notif-badge" hidden={unreadNotifications.length === 0}>
+                      {unreadNotifications.length}
+                    </span>
                   </button>
-                </div>
-                <div className="notif-popover-list">
-                  {recentNotifications.length ? (
-                    recentNotifications.map((n) => (
-                      <button
-                        key={n.id}
-                        type="button"
-                        className={`notif-item${n.is_read ? '' : ' unread'}`}
-                        onClick={async () => {
-                          if (!(await confirmLeave())) return;
-                          writeAction('notifications/read', 'POST', { id: n.id }, '', () => {
-                            setNotifOpen(false);
-                            router.push(normalizeAppUrl(n.url));
-                          });
-                        }}
-                      >
-                        <div>{n.pesan}</div>
-                        <span className="notif-item-time">{formatTimestamp(n.created_at)}</span>
-                      </button>
-                    ))
-                  ) : (
-                    <div style={{ padding: '18px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: 'var(--text-sm)' }}>
-                      Belum ada notifikasi baru.
-                    </div>
-                  )}
-                </div>
-                <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border-subtle)', textAlign: 'right' }}>
-                  <Link
-                    href="/notifikasi"
-                    style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--primary-text)', textDecoration: 'none' }}
-                    onClick={() => setNotifOpen(false)}
+
+                  <div
+                    ref={notifPopRef}
+                    id="notif-popover"
+                    className="notif-popover"
+                    role="region"
+                    aria-label="Daftar notifikasi terbaru"
+                    hidden={!notifOpen}
                   >
-                    Lihat semua notifikasi
-                  </Link>
+                    <div className="notif-popover-header">
+                      <span>Notifikasi Terbaru</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-compact"
+                        onClick={() => writeAction('notifications/read', 'POST', { all: true })}
+                      >
+                        Tandai dibaca
+                      </button>
+                    </div>
+                    <div className="notif-popover-list">
+                      {recentNotifications.length ? (
+                        recentNotifications.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className={`notif-item${n.is_read ? '' : ' unread'}`}
+                            onClick={async () => {
+                              if (!(await confirmLeave())) return;
+                              writeAction('notifications/read', 'POST', { id: n.id }, '', () => {
+                                setNotifOpen(false);
+                                router.push(normalizeAppUrl(n.url));
+                              });
+                            }}
+                          >
+                            <div>{n.pesan}</div>
+                            <span className="notif-item-time">{formatTimestamp(n.created_at)}</span>
+                          </button>
+                        ))
+                      ) : (
+                        <div style={{ padding: '18px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: 'var(--text-sm)' }}>
+                          Belum ada notifikasi baru.
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border-subtle)', textAlign: 'right' }}>
+                      <Link
+                        href="/notifikasi"
+                        style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--primary-text)', textDecoration: 'none' }}
+                        onClick={() => setNotifOpen(false)}
+                      >
+                        Lihat semua notifikasi
+                      </Link>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            <Link href="/profil" id="user-profile-link" className="user-chip" aria-label="Profil pengguna">
-              <span id="user-avatar" className="user-avatar" aria-hidden="true">{getUserInitials(user.nama)}</span>
-              <span className="user-meta">
-                <span id="user-name-label" className="user-name">{user.nama}</span>
-                <span id="user-role-label" className="user-role">{displayRole}</span>
-              </span>
-            </Link>
+                <Link href="/profil" id="user-profile-link" className="user-chip" aria-label="Profil pengguna">
+                  <span id="user-avatar" className="user-avatar" aria-hidden="true">{getUserInitials(user.nama)}</span>
+                  <span className="user-meta">
+                    <span id="user-name-label" className="user-name">{user.nama}</span>
+                    <span id="user-role-label" className="user-role">{displayRole}</span>
+                  </span>
+                </Link>
 
-            <button
-              id="logout-btn"
-              className="btn btn-ghost"
-              type="button"
-              aria-label="Keluar dari sesi"
-              onClick={logout}
-            >
-              <Icon name="logout" size={16} />
-              <span className="logout-text">Keluar</span>
-            </button>
+                <button
+                  id="logout-btn"
+                  className="btn btn-ghost"
+                  type="button"
+                  aria-label="Keluar dari sesi"
+                  onClick={logout}
+                >
+                  <Icon name="logout" size={16} />
+                  <span className="logout-text">Keluar</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 

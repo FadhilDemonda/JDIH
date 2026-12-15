@@ -40,6 +40,7 @@ export function JdihProvider({ children }) {
   const { leaveProtectionRef, confirmLeave } = useProtectedNavigation(dialogResolverRef);
   const savingRef = useRef(false);
   const revisionRef = useRef(0);
+  const loggedInRef = useRef(false);
   const lastActivityRef = useRef(Date.now());
   const lastPingRef = useRef(Date.now());
 
@@ -71,7 +72,11 @@ export function JdihProvider({ children }) {
 
   const receive = useCallback((nextSnap) => {
     revisionRef.current += 1;
-    setSnapshot((prev) => ({ ...prev, ...nextSnap }));
+    setSnapshot((prev) => {
+      const merged = { ...prev, ...nextSnap };
+      loggedInRef.current = Boolean(merged.currentUserId);
+      return merged;
+    });
     if (nextSnap?.currentUserId) {
       lastPingRef.current = Date.now();
     } else {
@@ -131,12 +136,13 @@ export function JdihProvider({ children }) {
   const refreshState = useCallback(async () => {
     if (savingRef.current || dirtyDraft) return;
     const rev = revisionRef.current;
+    const wasLoggedIn = loggedInRef.current;
     try {
-      const nextSnap = await api('state');
+      const nextSnap = await api(wasLoggedIn ? 'state' : 'public/state');
       if (savingRef.current || revisionRef.current !== rev) return;
       receive(nextSnap);
     } catch (error) {
-      if (error.status === 401 && !savingRef.current && revisionRef.current === rev) {
+      if (wasLoggedIn && error.status === 401 && !savingRef.current && revisionRef.current === rev) {
         receive(EMPTY_SNAPSHOT);
         router.replace('/login');
       }
@@ -171,6 +177,7 @@ export function JdihProvider({ children }) {
     if (!(await confirmLeave())) return;
     await writeAction('auth/logout', 'POST', undefined, '', () => {
       receive(EMPTY_SNAPSHOT);
+      api('public/state').then((pubSnap) => receive(pubSnap)).catch(() => {});
       router.replace('/login');
     });
   }, [confirmLeave, receive, router, writeAction]);
@@ -188,7 +195,14 @@ export function JdihProvider({ children }) {
         const snap = await api('state');
         if (active) receive(snap);
       } catch (error) {
-        if (active && error.status !== 401) showToast(error.message, 'error');
+        if (active && error.status === 401) {
+          try {
+            const pubSnap = await api('public/state');
+            if (active) receive(pubSnap);
+          } catch {}
+        } else if (active) {
+          showToast(error.message, 'error');
+        }
       } finally {
         if (active) setLoaded(true);
       }
