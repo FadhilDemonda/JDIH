@@ -9,7 +9,7 @@ import { Icon } from '@/components/ui/Icon';
 import { fileUrl, uploadChunkedFile, versionPath } from '@/lib/api';
 import {
   canEditUnit,
-  canVerifyUnit,
+  canVerifyDocument,
   computeEffectiveStatuses,
   getCategory,
   getCurrentUser,
@@ -57,7 +57,7 @@ export function DocumentDetailView({ docId }) {
       return;
     }
     if (!published.length) {
-      if (!canEditUnit(state, user, doc.unit_id) && !canVerifyUnit(state, user, doc.unit_id)) {
+      if (!canEditUnit(state, user, doc.unit_id) && !canVerifyDocument(state, user, doc)) {
         router.replace('/403');
         return;
       }

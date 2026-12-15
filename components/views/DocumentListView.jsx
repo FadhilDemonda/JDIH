@@ -13,7 +13,7 @@ import {
   getPrimaryPublishedVersion,
   getSortedCategories,
   getUnit,
-  isAnyKoordinator,
+  isAnyAuthor,
   isCategoryActive,
 } from '@/lib/domain';
 import { formatDateID } from '@/lib/format';
@@ -205,7 +205,7 @@ export function DocumentListView({ myUnitsOnly = false }) {
           <h1 className="page-title">{pageTitle}</h1>
           <p className="page-subtitle">{pageSubtitle}</p>
         </div>
-        {isAnyKoordinator(state, user) ? (
+        {isAnyAuthor(state, user) ? (
           <div className="page-actions">
             <Link href="/pengajuan/baru" className="btn btn-primary">
               <Icon name="plus" />

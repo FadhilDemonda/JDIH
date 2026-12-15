@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { Icon } from '@/components/ui/Icon';
-import { getCurrentUser, isAnyKoordinator, isAnyManajer } from '@/lib/domain';
+import { getCurrentUser, isAnyAuthor, isAnyVerifier } from '@/lib/domain';
 import { formatNotifTypeLabel, formatTimestamp, normalizeAppUrl } from '@/lib/format';
 
 export function NotificationsView() {
@@ -12,7 +12,7 @@ export function NotificationsView() {
   const { state, saving, refreshState, writeAction } = useJdih();
 
   const user = getCurrentUser(state);
-  const allowed = isAnyKoordinator(state, user) || isAnyManajer(state, user);
+  const allowed = isAnyAuthor(state, user) || isAnyVerifier(state, user);
 
   useEffect(() => {
     if (!allowed) {

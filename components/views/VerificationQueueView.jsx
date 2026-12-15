@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Icon } from '@/components/ui/Icon';
-import { canVerifyUnit, getCategory, getCurrentUser, getUnit, getUser, isAnyManajer } from '@/lib/domain';
+import { canVerifyDocument, getCategory, getCurrentUser, getUnit, getUser, isAnyVerifier } from '@/lib/domain';
 import { formatDateID, formatTimestamp, getStatusBadge } from '@/lib/format';
 
 export function VerificationQueueView() {
@@ -15,7 +15,7 @@ export function VerificationQueueView() {
   const tabRefs = useRef([]);
 
   const user = getCurrentUser(state);
-  const allowed = isAnyManajer(state, user);
+  const allowed = isAnyVerifier(state, user);
 
   useEffect(() => {
     if (!allowed) {
@@ -29,8 +29,9 @@ export function VerificationQueueView() {
     if (!allowed) return [];
     return state.versions.filter((v) => {
       if (v.status !== 'MENUNGGU_VERIFIKASI') return false;
+      if (!user.is_super_admin && v.created_by === user.id) return false;
       const doc = state.documents.find((d) => d.id === v.document_id);
-      return doc && canVerifyUnit(state, user, doc.unit_id);
+      return doc && canVerifyDocument(state, user, doc);
     });
   }, [allowed, state, user]);
 
@@ -39,7 +40,7 @@ export function VerificationQueueView() {
     return state.versions.filter((v) => {
       if (!['DISETUJUI', 'DIKEMBALIKAN'].includes(v.status)) return false;
       const doc = state.documents.find((d) => d.id === v.document_id);
-      return doc && canVerifyUnit(state, user, doc.unit_id);
+      return doc && canVerifyDocument(state, user, doc);
     });
   }, [allowed, state, user]);
 
@@ -86,8 +87,8 @@ export function VerificationQueueView() {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Antrean Verifikasi Manajer</h1>
-          <p className="page-subtitle">Periksa kelengkapan metadata, isi PDF, serta riwayat pengajuan dari unit yang Anda bawahi.</p>
+          <h1 className="page-title">Antrean Verifikasi Dokumen</h1>
+          <p className="page-subtitle">Periksa kelengkapan metadata, tetapkan nomor dokumen resmi, serta cek isi PDF pengajuan yang menjadi wewenang Anda.</p>
         </div>
       </div>
 
@@ -173,7 +174,7 @@ export function VerificationQueueView() {
                             <span className={`status-pill status-${badge.tone}`}>{badge.label}</span>
                           </div>
                         </td>
-                        <td className="tabular">{v.nomor}</td>
+                        <td className="tabular">{v.nomor || 'Belum bernomor'}</td>
                         <td>{getUnit(state, doc.unit_id)?.nama || '-'}</td>
                         <td>{getCategory(state, doc.category_id)?.label || '-'}</td>
                         <td className="tabular">Rev {v.revisi_label}</td>

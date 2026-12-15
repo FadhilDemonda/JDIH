@@ -9,7 +9,7 @@ import { Icon } from '@/components/ui/Icon';
 import { PageCounts } from '@/components/ui/PageCounts';
 import { RowMenu } from '@/components/ui/RowMenu';
 import { versionPath } from '@/lib/api';
-import { canEditUnit, getCategory, getCurrentUser, getUnit, isAnyKoordinator } from '@/lib/domain';
+import { canEditUnit, getCategory, getCurrentUser, getUnit, isAnyAuthor } from '@/lib/domain';
 import { formatDateID, getStatusBadge } from '@/lib/format';
 
 export function SubmissionListView() {
@@ -26,7 +26,7 @@ export function SubmissionListView() {
   } = useJdih();
 
   const user = getCurrentUser(state);
-  const allowed = isAnyKoordinator(state, user);
+  const allowed = isAnyAuthor(state, user);
 
   useEffect(() => {
     if (!allowed) {
@@ -110,7 +110,7 @@ export function SubmissionListView() {
             title: 'Tarik Pengajuan',
             body: (
               <p>
-                Pengajuan <strong>{ver.judul}</strong> akan dikembalikan ke status Draf dan dihapus dari antrean Manajer.
+                Pengajuan <strong>{ver.judul}</strong> akan dikembalikan ke status Draf dan dihapus dari antrean Verifikator.
               </p>
             ),
             confirmLabel: 'Tarik Pengajuan',
@@ -233,11 +233,11 @@ export function SubmissionListView() {
                           <div className="table-sub tabular">Rev {v.revisi_label} · Berlaku {formatDateID(v.tgl_berlaku)}</div>
                           {v.status === 'DIKEMBALIKAN' && v.return_note ? (
                             <div className="table-sub" style={{ color: 'var(--danger-text)' }}>
-                              Catatan Manajer: {v.return_note}
+                              Catatan Verifikator: {v.return_note}
                             </div>
                           ) : null}
                         </td>
-                        <td className="tabular">{v.nomor || '-'}</td>
+                        <td className="tabular">{v.nomor || 'Belum bernomor'}</td>
                         <td>{unit ? unit.nama : '-'}</td>
                         <td>{cat ? cat.label : '-'}</td>
                         <td>{v.metode === 'TEMPLATE' ? 'Template' : 'Upload'}</td>
@@ -277,10 +277,10 @@ export function SubmissionListView() {
                       <span className={`status-pill status-${badge.tone}`}>{badge.label}</span>
                     </div>
                     {v.status === 'DIKEMBALIKAN' && v.return_note ? (
-                      <div className="responsive-card-note">Catatan Manajer: {v.return_note}</div>
+                      <div className="responsive-card-note">Catatan Verifikator: {v.return_note}</div>
                     ) : null}
                     <dl>
-                      <div><dt>Nomor</dt><dd className="tabular">{v.nomor || '-'} · Rev {v.revisi_label}</dd></div>
+                      <div><dt>Nomor</dt><dd className="tabular">{v.nomor || 'Belum bernomor'} · Rev {v.revisi_label}</dd></div>
                       <div><dt>Unit</dt><dd>{unit ? unit.nama : '-'}</dd></div>
                       <div><dt>Jenis</dt><dd>{cat ? cat.label : '-'}</dd></div>
                       <div><dt>Metode</dt><dd>{v.metode === 'TEMPLATE' ? 'Template' : 'Upload'} · Berlaku {formatDateID(v.tgl_berlaku)}</dd></div>

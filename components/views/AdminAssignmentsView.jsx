@@ -140,17 +140,17 @@ export function AdminAssignmentsView({ peran }) {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">{isKoor ? 'Manajemen Koordinator/SPV' : 'Manajemen Manajer'}</h1>
+          <h1 className="page-title">{isKoor ? 'Manajemen Koordinator/SPV' : 'Manajemen Manajer / Ka. Instalasi'}</h1>
           <p className="page-subtitle">
             {isKoor
               ? 'Tetapkan Koordinator/SPV penyusun dokumen per unit kerja.'
-              : 'Tetapkan Manajer verifikator untuk satu atau beberapa unit.'}
+              : 'Tetapkan Manajer / Ka. Instalasi untuk satu atau beberapa unit.'}
           </p>
         </div>
       </div>
 
       <section className="surface-panel">
-        <h2 className="section-heading">Tambah Penugasan {isKoor ? 'Koordinator/SPV' : 'Manajer'}</h2>
+        <h2 className="section-heading">Tambah Penugasan {isKoor ? 'Koordinator/SPV' : 'Manajer / Ka. Instalasi'}</h2>
         <div className="field-grid" style={{ alignItems: 'end' }}>
           <div className="field col-5">
             <label id="lbl-assign-user" htmlFor="assign-user">Pengguna aktif</label>

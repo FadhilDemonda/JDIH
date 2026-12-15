@@ -59,7 +59,7 @@ function AddUserModal({ open, initialTab, onClose, units, users, userUnits, savi
   const roleLabelMap = {
     STAF: 'Staf',
     KOORDINATOR: 'Koordinator',
-    MANAJER: 'Manajer',
+    MANAJER: 'Manajer / Ka. Instalasi',
     SUPER_ADMIN: 'Super Admin',
   };
 
@@ -142,7 +142,7 @@ function AddUserModal({ open, initialTab, onClose, units, users, userUnits, savi
       return;
     }
     if (isUnitRole && selectedUnits.length === 0) {
-      setFormErr(`Pilih minimal satu unit kerja untuk peran ${peran === 'KOORDINATOR' ? 'Koordinator/SPV' : 'Manajer'}.`);
+      setFormErr(`Pilih minimal satu unit kerja untuk peran ${peran === 'KOORDINATOR' ? 'Koordinator/SPV' : 'Manajer / Ka. Instalasi'}.`);
       return;
     }
     setFormErr('');
@@ -268,7 +268,7 @@ function AddUserModal({ open, initialTab, onClose, units, users, userUnits, savi
                     options={[
                       { value: 'STAF', label: 'Staf (baca seluruh dokumen terbit)' },
                       { value: 'KOORDINATOR', label: 'Koordinator / SPV (susun & ajukan dokumen unit)' },
-                      { value: 'MANAJER', label: 'Manajer (verifikasi & terbitkan dokumen unit)' },
+                      { value: 'MANAJER', label: 'Manajer / Ka. Instalasi (susun, verifikasi, & terbitkan dokumen)' },
                       { value: 'SUPER_ADMIN', label: 'Super Admin (akses penuh sistem)' },
                     ]}
                     onChange={(val) => {

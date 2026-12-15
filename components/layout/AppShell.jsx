@@ -8,13 +8,14 @@ import { Icon } from '@/components/ui/Icon';
 import { api } from '@/lib/api';
 import { formatTimestamp, getUserInitials, normalizeAppUrl } from '@/lib/format';
 import {
+  canEditUnit,
   getCurrentUser,
   getMyUnitPublishedCount,
   getPendingVerificationCountFor,
   getRolesSummary,
   getUnreadNotifications,
-  isAnyKoordinator,
-  isAnyManajer,
+  isAnyAuthor,
+  isAnyVerifier,
 } from '@/lib/domain';
 
 function resolveRouteTitle(pathname) {
@@ -31,7 +32,7 @@ function resolveRouteTitle(pathname) {
   if (pathname === '/admin/unit') return 'Admin Unit';
   if (pathname === '/admin/pengguna') return 'Admin Pengguna';
   if (pathname === '/admin/koordinator') return 'Admin Koordinator/SPV';
-  if (pathname === '/admin/manajer') return 'Admin Manajer';
+  if (pathname === '/admin/manajer') return 'Admin Manajer / Ka. Instalasi';
   if (pathname === '/admin/jenis-dokumen') return 'Admin Jenis Dokumen';
   if (pathname === '/403') return 'Akses Ditolak';
   return 'Daftar Dokumen';
@@ -128,13 +129,11 @@ export function AppShell({ children }) {
       ];
     }
     const pendingCount = getPendingVerificationCountFor(state, user);
-    const draftCount = isAnyKoordinator(state, user)
+    const draftCount = isAnyAuthor(state, user)
       ? state.versions.filter((v) => {
           if (!['DRAF', 'DIKEMBALIKAN', 'MENUNGGU_VERIFIKASI'].includes(v.status)) return false;
           const doc = state.documents.find((d) => d.id === v.document_id);
-          return doc && (user.is_super_admin || state.userUnits.some(
-            (uu) => uu.user_id === user.id && uu.unit_id === doc.unit_id && uu.peran === 'KOORDINATOR' && uu.is_active
-          ));
+          return doc && canEditUnit(state, user, doc.unit_id);
         }).length
       : 0;
     const myUnitDocCount = getMyUnitPublishedCount(state, user);
@@ -152,7 +151,7 @@ export function AppShell({ children }) {
       },
     ];
 
-    if (isAnyKoordinator(state, user)) {
+    if (isAnyAuthor(state, user)) {
       result[0].items.push({
         href: '/pengajuan',
         label: 'Pengajuan Unit',
@@ -162,17 +161,17 @@ export function AppShell({ children }) {
       });
     }
 
-    if (isAnyManajer(state, user)) {
+    if (isAnyVerifier(state, user)) {
       result[0].items.push({
         href: '/verifikasi',
-        label: 'Verifikasi Manajer',
+        label: 'Verifikasi Dokumen',
         icon: 'check',
         count: pendingCount,
         active: pathname.startsWith('/verifikasi'),
       });
     }
 
-    if (isAnyKoordinator(state, user) || isAnyManajer(state, user)) {
+    if (isAnyAuthor(state, user) || isAnyVerifier(state, user)) {
       result[0].items.push({
         href: '/notifikasi',
         label: 'Notifikasi',
@@ -189,7 +188,7 @@ export function AppShell({ children }) {
           { href: '/admin/unit', label: 'Unit Kerja', icon: 'building', count: state.units.length, active: pathname === '/admin/unit' },
           { href: '/admin/pengguna', label: 'Pengguna', icon: 'users', active: pathname === '/admin/pengguna' },
           { href: '/admin/koordinator', label: 'Penugasan Koordinator', icon: 'shield', active: pathname === '/admin/koordinator' },
-          { href: '/admin/manajer', label: 'Penugasan Manajer', icon: 'shield', active: pathname === '/admin/manajer' },
+          { href: '/admin/manajer', label: 'Penugasan Manajer / Ka. Instalasi', icon: 'shield', active: pathname === '/admin/manajer' },
           { href: '/admin/jenis-dokumen', label: 'Jenis Dokumen', icon: 'tag', active: pathname === '/admin/jenis-dokumen' },
         ],
       });

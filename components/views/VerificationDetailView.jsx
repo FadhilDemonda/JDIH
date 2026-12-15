@@ -8,7 +8,8 @@ import { AnnotationList, DocumentPreviewStage } from '@/components/preview/Docum
 import { Icon } from '@/components/ui/Icon';
 import { fileUrl, versionPath } from '@/lib/api';
 import {
-  canVerifyUnit,
+  canVerifyDocument,
+  checkNumberConflict,
   getCategory,
   getCurrentUser,
   getScanPdfAttachment,
@@ -32,18 +33,25 @@ export function VerificationDetailView({ versionId }) {
   const user = getCurrentUser(state);
   const ver = state.versions.find((v) => v.id === versionId && v.status !== 'DIHAPUS');
   const doc = ver ? state.documents.find((d) => d.id === ver.document_id) : null;
-  const authorized = Boolean(ver && ver.submitted_at && doc && canVerifyUnit(state, user, doc.unit_id));
+  const authorized = Boolean(ver && ver.submitted_at && doc && canVerifyDocument(state, user, doc));
   const canDecide = authorized && ver.status === 'MENUNGGU_VERIFIKASI' && (user.is_super_admin || ver.created_by !== user.id);
   const noteStorageKey = canDecide ? `jdih-review:${ver.id}:${ver.submitted_at}:${user.id}` : '';
 
   const [draftNotes, setDraftNotes] = useState({ key: '', notes: [] });
+  const [issuedNomor, setIssuedNomor] = useState(ver?.nomor || '');
+  const [nomorErr, setNomorErr] = useState('');
   const draftAnnotations = draftNotes.key === noteStorageKey ? draftNotes.notes : [];
 
   useEffect(() => {
-    if (!ver || !ver.submitted_at || !doc || !canVerifyUnit(state, user, doc.unit_id)) {
+    if (!ver || !ver.submitted_at || !doc || !canVerifyDocument(state, user, doc)) {
       router.replace('/403');
     }
   }, [ver, doc, state, user, router]);
+
+  useEffect(() => {
+    setIssuedNomor(ver?.nomor || '');
+    setNomorErr('');
+  }, [ver?.id, ver?.nomor]);
 
   useEffect(() => {
     if (!noteStorageKey) return;
@@ -97,14 +105,29 @@ export function VerificationDetailView({ versionId }) {
         : 'CURRENT';
 
   const statusBadge = getStatusBadge(ver.status);
+  const trimmedNomor = issuedNomor.trim();
+  const nomorConflict = trimmedNomor ? checkNumberConflict(state, trimmedNomor, doc.id) : null;
+  const liveNomorErr = nomorErr || (nomorConflict && !nomorConflict.sameDoc
+    ? `Nomor sudah dipakai oleh ${nomorConflict.conflict.judul}`
+    : '');
 
   async function handleApprove() {
+    if (!trimmedNomor) {
+      setNomorErr('Nomor dokumen resmi wajib diisi sebelum menyetujui dan menerbitkan dokumen.');
+      document.getElementById('review-nomor')?.focus();
+      return;
+    }
+    if (nomorConflict && !nomorConflict.sameDoc) {
+      setNomorErr(`Nomor sudah dipakai oleh ${nomorConflict.conflict.judul}`);
+      document.getElementById('review-nomor')?.focus();
+      return;
+    }
     const res = await openDialog({
       title: 'Setujui dan Terbitkan Dokumen',
       body: (
         <>
           <p>
-            Dokumen <strong>{ver.judul}</strong> ({ver.nomor} · Rev {ver.revisi_label}) akan langsung diterbitkan dan dapat dibaca seluruh staf.
+            Dokumen <strong>{ver.judul}</strong> (<span className="tabular">{trimmedNomor}</span> · Rev {ver.revisi_label}) akan langsung diterbitkan dan dapat dibaca seluruh staf.
           </p>
           <p><strong>Mulai berlaku pada {formatDateID(ver.tgl_berlaku)}.</strong></p>
           {draftAnnotations.length > 0 ? (
@@ -119,7 +142,7 @@ export function VerificationDetailView({ versionId }) {
     await writeAction(
       versionPath(ver.id, '/review'),
       'POST',
-      { aksi: 'SETUJUI', submitted_at: ver.submitted_at },
+      { aksi: 'SETUJUI', nomor: trimmedNomor, submitted_at: ver.submitted_at },
       'Dokumen diterbitkan',
       () => {
         setDraftAnnotations([]);
@@ -166,7 +189,7 @@ export function VerificationDetailView({ versionId }) {
           </Link>
           <h1 className="page-title">{ver.judul}</h1>
           <p className="page-subtitle tabular">
-            {ver.nomor} · {unit ? unit.nama : '-'} · Diajukan {formatTimestamp(ver.submitted_at)} oleh {submitter?.nama || '-'}
+            {ver.nomor || 'Belum bernomor'} · {unit ? unit.nama : '-'} · Diajukan {formatTimestamp(ver.submitted_at)} oleh {submitter?.nama || '-'}
           </p>
         </div>
       </div>
@@ -190,6 +213,34 @@ export function VerificationDetailView({ versionId }) {
               <div className="meta-label-sm">Ringkasan Perubahan</div>
               <div style={{ marginTop: '4px' }}>{ver.ringkasan_perubahan || '-'}</div>
             </div>
+            {canDecide ? (
+              <div className="panel-divider">
+                <div className="field">
+                  <label htmlFor="review-nomor">
+                    Penetapan Nomor Dokumen Resmi <span className="req-mark">*</span>
+                  </label>
+                  <input
+                    id="review-nomor"
+                    className={`input tabular${liveNomorErr ? ' is-invalid' : ''}`}
+                    value={issuedNomor}
+                    disabled={saving}
+                    placeholder={cat?.contoh_nomor || 'Masukkan nomor dokumen resmi'}
+                    aria-invalid={liveNomorErr ? 'true' : undefined}
+                    aria-describedby={liveNomorErr ? 'err-review-nomor' : undefined}
+                    onChange={(e) => {
+                      setIssuedNomor(e.target.value);
+                      if (nomorErr) setNomorErr('');
+                    }}
+                  />
+                  <p className="field-help">
+                    Contoh: <strong className="tabular">{cat?.contoh_nomor || '-'}</strong>
+                  </p>
+                  <p id="err-review-nomor" className="field-error" role="alert" hidden={!liveNomorErr}>
+                    {liveNomorErr}
+                  </p>
+                </div>
+              </div>
+            ) : null}
           </section>
 
           <section className="surface-panel">
@@ -217,7 +268,7 @@ export function VerificationDetailView({ versionId }) {
           id="review-preview-stage"
           ariaLabel="Pemeriksaan berkas dokumen"
           stageLabel={verifPreviewMode === 'SCAN' ? 'Pemeriksaan PDF Hasil Scan' : 'Pemeriksaan Berkas Dokumen'}
-          version={ver}
+          version={canDecide ? { ...ver, nomor: trimmedNomor || ver.nomor } : ver}
           doc={doc}
           mode={verifPreviewMode}
           onModeChange={(nextMode) => setPreviewModeByVersion((prev) => ({ ...prev, [ver.id]: nextMode }))}

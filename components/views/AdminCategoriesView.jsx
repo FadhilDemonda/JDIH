@@ -8,11 +8,13 @@ import { Icon } from '@/components/ui/Icon';
 import { RowMenu } from '@/components/ui/RowMenu';
 import {
   categoryAllowsTemplate,
+  getActiveVerifierUnitIds,
   getCurrentUser,
   getSortedCategories,
   isCategoryActive,
   isSpoCategoryLayout,
 } from '@/lib/domain';
+import { getDefaultVerifierUnitIds, isSpoCategoryLike } from '@/lib/format';
 
 const SECTION_TYPE_OPTIONS = [
   { value: 'textarea', label: 'Paragraf' },
@@ -29,7 +31,7 @@ function createEmptySection() {
   return { code: '', label: '', type: 'textarea' };
 }
 
-function buildInitialDraft(modalState, categories) {
+function buildInitialDraft(modalState, categories, units = []) {
   if (!modalState) {
     return {
       kode: '',
@@ -39,6 +41,7 @@ function buildInitialDraft(modalState, categories) {
       allow_template: true,
       layout_type: 'STANDARD',
       template_version: '1',
+      verifier_unit_ids: [],
       sections: [createEmptySection()],
     };
   }
@@ -53,11 +56,13 @@ function buildInitialDraft(modalState, categories) {
       allow_template: true,
       layout_type: 'STANDARD',
       template_version: '1',
+      verifier_unit_ids: getDefaultVerifierUnitIds(units, { kode: '', layout_type: 'STANDARD' }),
       sections: [{ code: 'TUJUAN', label: 'Tujuan', type: 'textarea' }],
     };
   }
   const allowTpl = categoryAllowsTemplate(category);
   const layoutType = isSpoCategoryLayout(category) ? 'SPO' : 'STANDARD';
+  const verifierUnitIds = Array.isArray(category.verifier_unit_ids) ? [...category.verifier_unit_ids] : [];
   const clonedSections = (category.sections || []).map((s) => ({
     code: mode === 'duplicate' ? '' : (s.code || ''),
     label: s.label || '',
@@ -72,6 +77,7 @@ function buildInitialDraft(modalState, categories) {
       allow_template: allowTpl,
       layout_type: layoutType,
       template_version: '1',
+      verifier_unit_ids: verifierUnitIds,
       sections: clonedSections.length ? clonedSections : (allowTpl ? [createEmptySection()] : []),
     };
   }
@@ -83,6 +89,7 @@ function buildInitialDraft(modalState, categories) {
     allow_template: allowTpl,
     layout_type: layoutType,
     template_version: String(category.template_version || 1),
+    verifier_unit_ids: verifierUnitIds,
     sections: clonedSections.length ? clonedSections : (allowTpl ? [createEmptySection()] : []),
   };
 }
@@ -101,9 +108,13 @@ function serializeStructure(sections, layoutType, allowTemplate) {
   });
 }
 
-function CategoryFormModal({ modalState, categories, saving, onClose, onSave }) {
+function CategoryFormModal({ modalState, categories, units, saving, onClose, onSave }) {
   const dialogRef = useRef(null);
-  const [form, setForm] = useState(() => buildInitialDraft(modalState, categories));
+  const [form, setForm] = useState(() => buildInitialDraft(modalState, categories, units));
+  const [verifierMode, setVerifierMode] = useState(() =>
+    (buildInitialDraft(modalState, categories, units).verifier_unit_ids?.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER')
+  );
+  const [verifierTouched, setVerifierTouched] = useState(false);
   const [autoBump, setAutoBump] = useState(true);
   const [formErr, setFormErr] = useState('');
 
@@ -114,14 +125,30 @@ function CategoryFormModal({ modalState, categories, saving, onClose, onSave }) 
     const el = dialogRef.current;
     if (!el) return;
     if (modalState) {
-      setForm(buildInitialDraft(modalState, categories));
+      const initial = buildInitialDraft(modalState, categories, units);
+      setForm(initial);
+      setVerifierMode(initial.verifier_unit_ids?.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER');
+      setVerifierTouched(false);
       setAutoBump(true);
       setFormErr('');
       if (!el.open) el.showModal();
     } else if (el.open) {
       el.close();
     }
-  }, [modalState, categories]);
+  }, [modalState, categories, units]);
+
+  const availableVerifierUnitOptions = useMemo(() => {
+    const selected = new Set(form.verifier_unit_ids || []);
+    return [
+      {
+        value: '',
+        label: selected.size ? 'Tambah unit verifikator lain...' : 'Pilih unit verifikator...',
+      },
+      ...units
+        .filter((u) => !selected.has(u.id))
+        .map((u) => ({ value: u.id, label: `${u.kode} · ${u.nama}` })),
+    ];
+  }, [units, form.verifier_unit_ids]);
 
   const structureChanged = useMemo(() => {
     if (!isEdit || !origCategory) return false;
@@ -214,6 +241,12 @@ function CategoryFormModal({ modalState, categories, saving, onClose, onSave }) 
       }
     }
 
+    const verifierUnitIds = verifierMode === 'UNIT_VERIFIER' ? (form.verifier_unit_ids || []) : [];
+    if (verifierMode === 'UNIT_VERIFIER' && verifierUnitIds.length === 0) {
+      setFormErr('Pilih minimal satu unit verifikator untuk mode Unit Verifikator Tertentu.');
+      return;
+    }
+
     const payload = {
       kode,
       label,
@@ -222,6 +255,7 @@ function CategoryFormModal({ modalState, categories, saving, onClose, onSave }) 
       allow_template: form.allow_template,
       layout_type: form.allow_template ? form.layout_type : 'STANDARD',
       template_version: templateVersion,
+      verifier_unit_ids: verifierUnitIds,
       sections: cleanedSections,
     };
 
@@ -265,7 +299,16 @@ function CategoryFormModal({ modalState, categories, saving, onClose, onSave }) 
                   maxLength={30}
                   value={form.kode}
                   onChange={(e) => {
-                    setForm((prev) => ({ ...prev, kode: e.target.value.toUpperCase() }));
+                    const nextKode = e.target.value.toUpperCase();
+                    if (!verifierTouched && modalState?.mode === 'create') {
+                      const nextCandidate = { kode: nextKode, layout_type: form.layout_type };
+                      const nextIsSpo = isSpoCategoryLike(nextCandidate);
+                      const defaultIds = getDefaultVerifierUnitIds(units, nextCandidate);
+                      setVerifierMode(!nextIsSpo && defaultIds.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER');
+                      setForm((prev) => ({ ...prev, kode: nextKode, verifier_unit_ids: defaultIds }));
+                    } else {
+                      setForm((prev) => ({ ...prev, kode: nextKode }));
+                    }
                     if (formErr) setFormErr('');
                   }}
                 />
@@ -347,6 +390,108 @@ function CategoryFormModal({ modalState, categories, saving, onClose, onSave }) 
                 </div>
               </div>
 
+              <div className="field col-12">
+                <label>Verifikator &amp; Penerbit Nomor <span className="req-mark">*</span></label>
+                <div className="choice-grid" role="radiogroup" aria-label="Pilih verifikator jenis dokumen">
+                  <button
+                    type="button"
+                    className="choice-option"
+                    role="radio"
+                    aria-checked={verifierMode === 'OWNER_MANAGER'}
+                    onClick={() => {
+                      setVerifierTouched(true);
+                      setVerifierMode('OWNER_MANAGER');
+                      if (formErr) setFormErr('');
+                    }}
+                  >
+                    <strong>Manajer Unit Pemilik</strong>
+                    <span className="meta-label-sm">
+                      Diverifikasi dan diberi nomor oleh Manajer / Ka. Instalasi unit pemilik dokumen (umumnya SPO).
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="choice-option"
+                    role="radio"
+                    aria-checked={verifierMode === 'UNIT_VERIFIER'}
+                    onClick={() => {
+                      setVerifierTouched(true);
+                      setVerifierMode('UNIT_VERIFIER');
+                      if (formErr) setFormErr('');
+                    }}
+                  >
+                    <strong>Unit Verifikator Tertentu</strong>
+                    <span className="meta-label-sm">
+                      Diverifikasi dan diberi nomor oleh personel unit khusus (misal Kesekretariatan atau Mutu).
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {verifierMode === 'UNIT_VERIFIER' ? (
+                <div className="field col-12">
+                  <label id="lbl-cat-verifier-unit" htmlFor="cat-verifier-unit">
+                    Pilih Unit Verifikator <span className="req-mark">*</span>
+                  </label>
+                  <CustomSelect
+                    id="cat-verifier-unit"
+                    ariaLabelledBy="lbl-cat-verifier-unit"
+                    value=""
+                    options={availableVerifierUnitOptions}
+                    onChange={(val) => {
+                      if (!val) return;
+                      setVerifierTouched(true);
+                      setForm((prev) => (
+                        prev.verifier_unit_ids.includes(val)
+                          ? prev
+                          : { ...prev, verifier_unit_ids: [...prev.verifier_unit_ids, val] }
+                      ));
+                      if (formErr) setFormErr('');
+                    }}
+                  />
+                  {form.verifier_unit_ids.length > 0 ? (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                      {form.verifier_unit_ids.map((uid) => {
+                        const u = units.find((item) => item.id === uid);
+                        const label = u ? `${u.kode} · ${u.nama}` : uid;
+                        return (
+                          <span
+                            key={uid}
+                            className="status-pill status-info"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                          >
+                            <span>{label}</span>
+                            <button
+                              type="button"
+                              aria-label={`Hapus ${label}`}
+                              onClick={() => {
+                                setVerifierTouched(true);
+                                setForm((prev) => ({
+                                  ...prev,
+                                  verifier_unit_ids: prev.verifier_unit_ids.filter((id) => id !== uid),
+                                }));
+                                if (formErr) setFormErr('');
+                              }}
+                              style={{
+                                background: 'none',
+                                border: 0,
+                                padding: 0,
+                                color: 'inherit',
+                                cursor: 'pointer',
+                                fontWeight: 700,
+                                lineHeight: 1,
+                              }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               {form.allow_template ? (
                 <>
                   <div className="field col-7">
@@ -356,7 +501,17 @@ function CategoryFormModal({ modalState, categories, saving, onClose, onSave }) 
                       ariaLabelledBy="lbl-cat-layout"
                       value={form.layout_type}
                       options={LAYOUT_OPTIONS}
-                      onChange={(val) => setForm((prev) => ({ ...prev, layout_type: val }))}
+                      onChange={(val) => {
+                        if (!verifierTouched && modalState?.mode === 'create') {
+                          const nextCandidate = { kode: form.kode, layout_type: val };
+                          const nextIsSpo = isSpoCategoryLike(nextCandidate);
+                          const defaultIds = getDefaultVerifierUnitIds(units, nextCandidate);
+                          setVerifierMode(!nextIsSpo && defaultIds.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER');
+                          setForm((prev) => ({ ...prev, layout_type: val, verifier_unit_ids: defaultIds }));
+                        } else {
+                          setForm((prev) => ({ ...prev, layout_type: val }));
+                        }
+                      }}
                     />
                   </div>
 
@@ -607,14 +762,22 @@ export function AdminCategoriesView() {
     ];
   }
 
-  const rowData = filteredCategories.map((c) => ({
-    c,
-    active: isCategoryActive(c),
-    allowTemplate: categoryAllowsTemplate(c),
-    isSpoLayout: isSpoCategoryLayout(c),
-    docCount: state.documents.filter((d) => d.category_id === c.id).length,
-    sectionCount: Array.isArray(c.sections) ? c.sections.length : 0,
-  }));
+  const activeUnits = useMemo(() => state.units.filter((u) => u.is_active), [state.units]);
+
+  const rowData = filteredCategories.map((c) => {
+    const verifierUnitIds = getActiveVerifierUnitIds(state, c);
+    const verifierNames = verifierUnitIds
+      .map((uid) => state.units.find((u) => u.id === uid)?.kode || uid);
+    return {
+      c,
+      active: isCategoryActive(c),
+      allowTemplate: categoryAllowsTemplate(c),
+      isSpoLayout: isSpoCategoryLayout(c),
+      docCount: state.documents.filter((d) => d.category_id === c.id).length,
+      sectionCount: Array.isArray(c.sections) ? c.sections.length : 0,
+      verifierLabel: verifierNames.length ? verifierNames.join(', ') : 'Manajer Unit',
+    };
+  });
 
   return (
     <>
@@ -671,6 +834,7 @@ export function AdminCategoriesView() {
                     <th>Kode</th>
                     <th>Label Jenis</th>
                     <th>Metode</th>
+                    <th>Verifikator</th>
                     <th>Template</th>
                     <th>Contoh Nomor</th>
                     <th>Dokumen</th>
@@ -679,7 +843,7 @@ export function AdminCategoriesView() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rowData.map(({ c, active, allowTemplate, isSpoLayout, docCount, sectionCount }) => (
+                  {rowData.map(({ c, active, allowTemplate, isSpoLayout, docCount, sectionCount, verifierLabel }) => (
                     <tr key={c.id}>
                       <td className="tabular">{c.urutan || '-'}</td>
                       <td className="tabular"><strong>{c.kode}</strong></td>
@@ -694,6 +858,7 @@ export function AdminCategoriesView() {
                           {allowTemplate ? 'Template & PDF' : 'PDF Tunggal'}
                         </span>
                       </td>
+                      <td className="meta-label-sm">{verifierLabel}</td>
                       <td className="tabular">
                         {allowTemplate ? `v${c.template_version || 1} · ${sectionCount} bagian` : 'Tanpa template'}
                       </td>
@@ -724,7 +889,7 @@ export function AdminCategoriesView() {
             </div>
 
             <ul className="responsive-cards" role="list">
-              {rowData.map(({ c, active, allowTemplate, isSpoLayout, docCount, sectionCount }) => (
+              {rowData.map(({ c, active, allowTemplate, isSpoLayout, docCount, sectionCount, verifierLabel }) => (
                 <li key={c.id} className="responsive-card">
                   <div className="responsive-card-head">
                     <h3><span className="tabular">{c.kode}</span> - {c.label}</h3>
@@ -736,6 +901,10 @@ export function AdminCategoriesView() {
                     <div>
                       <dt>Metode</dt>
                       <dd>{allowTemplate ? `Template & PDF${isSpoLayout ? ' (Tabel SPO)' : ''}` : 'PDF Tunggal'}</dd>
+                    </div>
+                    <div>
+                      <dt>Verifikator</dt>
+                      <dd>{verifierLabel}</dd>
                     </div>
                     <div>
                       <dt>Template</dt>
@@ -767,6 +936,7 @@ export function AdminCategoriesView() {
       <CategoryFormModal
         modalState={modalState}
         categories={sortedCategories}
+        units={activeUnits}
         saving={saving}
         onClose={() => setModalState(null)}
         onSave={handleSaveModal}

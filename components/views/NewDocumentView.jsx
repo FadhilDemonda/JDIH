@@ -8,10 +8,11 @@ import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Icon } from '@/components/ui/Icon';
 import {
   categoryAllowsTemplate,
+  getActiveVerifierUnitIds,
   getCurrentUser,
   getSortedCategories,
   getUserUnitsFor,
-  isAnyKoordinator,
+  isAnyAuthor,
   isCategoryActive,
 } from '@/lib/domain';
 
@@ -19,7 +20,7 @@ export function NewDocumentView() {
   const router = useRouter();
   const { state, saving, writeAction, draftStep1, setDraftStep1 } = useJdih();
   const user = getCurrentUser(state);
-  const allowed = isAnyKoordinator(state, user);
+  const allowed = isAnyAuthor(state, user);
 
   const catRefs = useRef([]);
   const methodRefs = useRef([]);
@@ -27,8 +28,11 @@ export function NewDocumentView() {
   const allowedUnits = useMemo(() => {
     if (!allowed) return [];
     if (user.is_super_admin) return state.units.filter((u) => u.is_active);
-    const ids = getUserUnitsFor(state, user.id, 'KOORDINATOR');
-    return state.units.filter((u) => u.is_active && ids.includes(u.id));
+    const ids = new Set([
+      ...getUserUnitsFor(state, user.id, 'KOORDINATOR'),
+      ...getUserUnitsFor(state, user.id, 'MANAJER'),
+    ]);
+    return state.units.filter((u) => u.is_active && ids.has(u.id));
   }, [allowed, state, user]);
 
   const activeCategories = useMemo(
@@ -112,7 +116,7 @@ export function NewDocumentView() {
               options={allowedUnits.map((u) => ({ value: u.id, label: u.nama }))}
               onChange={(val) => setDraftStep1((prev) => ({ ...prev, unitId: val }))}
             />
-            <p className="field-help">Hanya menampilkan unit sesuai penugasan Koordinator/SPV Anda.</p>
+            <p className="field-help">Hanya menampilkan unit sesuai penugasan Koordinator/SPV atau Manajer / Ka. Instalasi Anda.</p>
           </div>
 
           <div className="field col-12">
@@ -153,6 +157,20 @@ export function NewDocumentView() {
                 </button>
               ))}
             </div>
+            {selectedCategory ? (
+              <p className="field-help">
+                Verifikator &amp; penerbit nomor:{' '}
+                <strong>
+                  {(() => {
+                    const verifierIds = getActiveVerifierUnitIds(state, selectedCategory);
+                    if (!verifierIds.length) return 'Manajer / Ka. Instalasi unit pemilik';
+                    return verifierIds
+                      .map((uid) => state.units.find((u) => u.id === uid)?.nama || uid)
+                      .join(', ');
+                  })()}
+                </strong>
+              </p>
+            ) : null}
           </div>
 
           <div className="field col-12">

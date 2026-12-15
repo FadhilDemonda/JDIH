@@ -11,6 +11,7 @@ import {
   canEditUnit,
   checkNumberConflict,
   draftInput,
+  getActiveVerifierUnitIds,
   getCategory,
   getCurrentUser,
   getScanPdfAttachment,
@@ -47,6 +48,9 @@ export function DraftEditorView({ versionId }) {
   const [errors, setErrors] = useState({ judul: '', nomor: '', ringkasan: '', upload: '' });
   const [editorPane, setEditorPane] = useState('form');
   const [savePending, setSavePending] = useState(false);
+  const [sameEffectiveDate, setSameEffectiveDate] = useState(() =>
+    Boolean(ver && ver.tgl_dokumen && ver.tgl_dokumen === ver.tgl_berlaku)
+  );
   const editSequence = useRef(0);
   const previewTimerRef = useRef(null);
   const lastSyncRef = useRef('');
@@ -65,6 +69,7 @@ export function DraftEditorView({ versionId }) {
       const cloned = structuredClone(ver);
       setDraft(cloned);
       setPreviewDraft(cloned);
+      setSameEffectiveDate(Boolean(cloned.tgl_dokumen && cloned.tgl_dokumen === cloned.tgl_berlaku));
     } else {
       setDraft((prev) => (prev ? { ...prev, attachments: ver.attachments, status: ver.status } : structuredClone(ver)));
     }
@@ -266,11 +271,9 @@ export function DraftEditorView({ versionId }) {
       nextErr.judul = 'Judul wajib diisi';
       valid = false;
     }
-    const c = checkNumberConflict(state, draft.nomor, doc.id);
-    if (!draft.nomor.trim()) {
-      nextErr.nomor = 'Nomor wajib diisi';
-      valid = false;
-    } else if (c && !c.sameDoc && ['MENUNGGU_VERIFIKASI', 'DISETUJUI'].includes(c.conflict.status)) {
+    const trimmedNomor = draft.nomor.trim();
+    const c = trimmedNomor ? checkNumberConflict(state, trimmedNomor, doc.id) : null;
+    if (c && !c.sameDoc && ['MENUNGGU_VERIFIKASI', 'DISETUJUI'].includes(c.conflict.status)) {
       nextErr.nomor = `Nomor sudah dipakai oleh ${c.conflict.judul}`;
       valid = false;
     }
@@ -289,9 +292,16 @@ export function DraftEditorView({ versionId }) {
         : nextErr.ringkasan ? 'meta-ringkasan' : 'pdf-upload-input');
       return;
     }
-    if (!user.is_super_admin && !unit?.has_manager) {
-      showToast('Manajer unit belum ditetapkan. Hubungi tim DTO.', 'error');
-      return;
+    const hasVerifierUnits = getActiveVerifierUnitIds(state, cat).length > 0;
+    if (!user.is_super_admin) {
+      if (hasVerifierUnits && !cat?.has_verifier) {
+        showToast('Personel unit verifikator belum ditetapkan. Hubungi tim DTO.', 'error');
+        return;
+      }
+      if (!hasVerifierUnits && !unit?.has_manager) {
+        showToast('Manajer unit lain belum ditetapkan. Hubungi tim DTO.', 'error');
+        return;
+      }
     }
 
     const res = await openDialog({
@@ -357,7 +367,7 @@ export function DraftEditorView({ versionId }) {
       {ver.status === 'DIKEMBALIKAN' && ver.return_note ? (
         <div className="notice-banner danger" role="status">
           <div>
-            <strong>Dikembalikan oleh Manajer untuk perbaikan</strong>
+            <strong>Dikembalikan oleh Verifikator untuk perbaikan</strong>
             <p>{ver.return_note}</p>
           </div>
         </div>
@@ -391,7 +401,7 @@ export function DraftEditorView({ versionId }) {
               </div>
 
               <div className="field col-8">
-                <label htmlFor="meta-nomor">Nomor Dokumen (Manual) <span className="req-mark">*</span></label>
+                <label htmlFor="meta-nomor">Nomor Dokumen (Opsional saat draf)</label>
                 <input
                   id="meta-nomor"
                   className={`input tabular${nomorError ? ' is-invalid' : ''}`}
@@ -406,7 +416,7 @@ export function DraftEditorView({ versionId }) {
                   }}
                 />
                 <p className="field-help">
-                  Contoh nomor {cat?.label}: <strong className="tabular">{cat?.contoh_nomor}</strong>
+                  Kosongkan jika nomor resmi ditetapkan verifikator saat persetujuan. Contoh: <strong className="tabular">{cat?.contoh_nomor}</strong>
                 </p>
                 <p id="err-nomor" className="field-error" role="alert" hidden={!nomorError && !conflictInfo?.sameDoc}>
                   {nomorError || (conflictInfo?.sameDoc ? 'Nomor sudah dipakai versi terbit dokumen ini.' : '')}
@@ -433,8 +443,43 @@ export function DraftEditorView({ versionId }) {
                   type="date"
                   value={draft.tgl_dokumen}
                   disabled={isLocked}
-                  onChange={(e) => updateMeta('tgl_dokumen', e.target.value)}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    if (sameEffectiveDate) {
+                      editSequence.current += 1;
+                      setDirtyDraft(true);
+                      setDraft((prev) => ({ ...prev, tgl_dokumen: nextDate, tgl_berlaku: nextDate }));
+                    } else {
+                      updateMeta('tgl_dokumen', nextDate);
+                    }
+                  }}
                 />
+                <label
+                  htmlFor="meta-same-effective"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    marginTop: '8px',
+                    fontWeight: 400,
+                    cursor: isLocked ? 'default' : 'pointer',
+                  }}
+                >
+                  <input
+                    id="meta-same-effective"
+                    type="checkbox"
+                    checked={sameEffectiveDate}
+                    disabled={isLocked}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSameEffectiveDate(checked);
+                      if (checked && draft.tgl_berlaku !== draft.tgl_dokumen) {
+                        updateMeta('tgl_berlaku', draft.tgl_dokumen);
+                      }
+                    }}
+                  />
+                  <span>Sama dengan tanggal mulai berlaku</span>
+                </label>
               </div>
 
               <div className="field col-6">
@@ -444,9 +489,14 @@ export function DraftEditorView({ versionId }) {
                   className="input tabular"
                   type="date"
                   value={draft.tgl_berlaku}
-                  disabled={isLocked}
+                  disabled={isLocked || sameEffectiveDate}
                   onChange={(e) => updateMeta('tgl_berlaku', e.target.value)}
                 />
+                <p className="field-help">
+                  {sameEffectiveDate
+                    ? 'Otomatis mengikuti tanggal dokumen. Hapus centang jika berbeda.'
+                    : 'Isi tanggal mulai berlaku secara manual.'}
+                </p>
               </div>
 
               <div className="field col-12">
@@ -810,7 +860,7 @@ export function DraftEditorView({ versionId }) {
                 Simpan Draf
               </button>
               <button type="button" className="btn btn-primary" disabled={saving || uploadState.status === 'UPLOADING'} onClick={handleSubmit}>
-                Ajukan ke Manajer
+                Ajukan untuk Verifikasi
               </button>
             </>
           )}

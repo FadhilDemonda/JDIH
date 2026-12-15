@@ -59,7 +59,7 @@ async function run() {
   await send('documents', { ...create, cookie: staff, status: 403 });
   await send('versions/' + versionId, { cookie: staff, status: 403 });
   await send('versions/' + versionId + '/files/pdf', { cookie: staff, status: 403 });
-  await send('versions/' + versionId, { cookie: manager, status: 403 });
+  await send('versions/' + versionId, { cookie: manager, status: 200 });
   const result = await send('versions/' + versionId, { method: 'PATCH', cookie: coord, body: draftMetadata });
   assert.equal(result.body.version.edit_version, 2);
   await send('versions/' + versionId, { method: 'PATCH', cookie: coord, body: draftMetadata, status: 409 });
@@ -68,7 +68,7 @@ async function run() {
   const notices = await send('notifications', { cookie: manager });
   assert(notices.body.items.some((note) => note.target_id === versionId));
   await send('versions/' + versionId + '/withdraw', { method: 'POST', cookie: coord });
-  await send('versions/' + versionId, { cookie: manager, status: 403 });
+  await send('versions/' + versionId, { cookie: staff, status: 403 });
   await send('versions/' + versionId + '/submit', { method: 'POST', cookie: coord });
   const review = 'versions/' + versionId + '/review';
   await send(review, { method: 'POST', cookie: coord, body: { aksi: 'SETUJUI' }, status: 403 });
@@ -710,6 +710,227 @@ async function run() {
   await send('versions/' + imported + '/files/' + uploadId, { status: 404 });
   await send(changeStatus, { method: 'POST', cookie: coord, body: { status_aktif: 'AKTIF', alasan: 'Pulihkan.' } });
   console.log('Lulus akses baca publik tanpa login (dokumen aktif terbit, proteksi draf, nonaktif, dan arsip koreksi).');
+
+  // Manajer/Ka. Instalasi authoring + Option 1B (anti-self-approve) + verifier-issued nomor + unit verifier (SEK)
+  const { body: { id: soloUnitId } } = await send('admin/units', {
+    method: 'POST', cookie: admin,
+    body: { kode: 'SOL' + suffix.slice(0, 3).toUpperCase(), nama: 'Instalasi Solo ' + suffix },
+  });
+  await send('admin/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      nik: '1991.05.00',
+      nama: 'Ka. Instalasi Solo ' + suffix,
+      unit_home: 'Instalasi Solo',
+      peran: 'MANAJER',
+      unit_ids: [soloUnitId],
+      password: demoPassword,
+    },
+  });
+  const { cookie: soloManagerInit } = await actor('1991.05.00');
+  const { cookie: soloManager } = await send('auth/password', {
+    method: 'POST', cookie: soloManagerInit, body: { password: 'PasswordUAT1' },
+  });
+  const { body: { versionId: soloSpoVer } } = await send('documents', {
+    method: 'POST', cookie: soloManager,
+    body: { unit_id: soloUnitId, category_id: 'cat-spo', metode: 'TEMPLATE' },
+  });
+  await send('versions/' + soloSpoVer, {
+    method: 'PATCH', cookie: soloManager,
+    body: {
+      judul: 'SPO Solo Manajer ' + suffix,
+      nomor: '',
+      tgl_dokumen: '2026-01-01',
+      tgl_berlaku: '2026-01-01',
+      edit_version: 1,
+      sections: { PENGERTIAN: 'Uji draf manajer.', LANGKAH: ['Langkah 1'] },
+    },
+  });
+  // Only 1 manager on soloUnitId -> submit by that manager fails with 422 (needs another manager)
+  await send('versions/' + soloSpoVer + '/submit', { method: 'POST', cookie: soloManager, status: 422 });
+
+  // Assign a second manager on soloUnitId so Option 1B works
+  const { body: { id: mgr2UserId } } = await send('admin/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      nik: '1991.05.01',
+      nama: 'Ka. Instalasi II ' + suffix,
+      unit_home: 'Instalasi Solo',
+      peran: 'MANAJER',
+      unit_ids: [soloUnitId],
+      password: demoPassword,
+    },
+  });
+  const { cookie: manager2Init } = await actor('1991.05.01');
+  const { cookie: manager2 } = await send('auth/password', {
+    method: 'POST', cookie: manager2Init, body: { password: 'PasswordUAT1' },
+  });
+  await send('versions/' + soloSpoVer + '/submit', { method: 'POST', cookie: soloManager });
+  // Self-approve by author (soloManager) is blocked (403)
+  await send('versions/' + soloSpoVer + '/review', {
+    method: 'POST', cookie: soloManager, body: { aksi: 'SETUJUI', nomor: 'RSAN/SPO/MGR/' + suffix }, status: 403,
+  });
+  // Approving without nomor fails (422)
+  await send('versions/' + soloSpoVer + '/review', {
+    method: 'POST', cookie: manager2, body: { aksi: 'SETUJUI', nomor: '' }, status: 422,
+  });
+  // Approving with duplicate nomor fails (409)
+  await send('versions/' + soloSpoVer + '/review', {
+    method: 'POST', cookie: manager2, body: { aksi: 'SETUJUI', nomor: 'JDIH/UAT/' + suffix }, status: 409,
+  });
+  // Approving with valid nomor succeeds (200) and updates version.nomor + renders PDF
+  const officialSpoNomor = 'RSAN/SPO/MGR/' + suffix;
+  await send('versions/' + soloSpoVer + '/review', {
+    method: 'POST', cookie: manager2, body: { aksi: 'SETUJUI', nomor: officialSpoNomor },
+  });
+  const approvedMgrSpo = (await send('versions/' + soloSpoVer, { cookie: soloManager })).body;
+  assert.equal(approvedMgrSpo.nomor, officialSpoNomor);
+  const mgrSpoPdf = await send('versions/' + soloSpoVer + '/files/pdf', { cookie: staff, raw: true });
+  assert.equal(mgrSpoPdf.toString('ascii', 0, 5), '%PDF-');
+
+  // Category-based verifier unit (Sekretariat) for non-SPO (e.g. cat-sk)
+  const { body: { id: sekUnitId } } = await send('admin/units', {
+    method: 'POST', cookie: admin,
+    body: { kode: 'SEK' + suffix.slice(0, 3).toUpperCase(), nama: 'Kesekretariatan ' + suffix },
+  });
+  await send('admin/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      nik: '1992.06.02',
+      nama: 'Staf Sekretariat ' + suffix,
+      unit_home: 'Kesekretariatan',
+      peran: 'KOORDINATOR',
+      unit_ids: [sekUnitId],
+      password: demoPassword,
+    },
+  });
+  const { cookie: sekUserInit } = await actor('1992.06.02');
+  const { cookie: sekUser } = await send('auth/password', {
+    method: 'POST', cookie: sekUserInit, body: { password: 'PasswordUAT1' },
+  });
+  await send('admin/categories/cat-sk', {
+    method: 'PATCH', cookie: admin,
+    body: { verifier_unit_ids: [sekUnitId] },
+  });
+
+  const { body: { versionId: skVer } } = await send('documents', {
+    method: 'POST', cookie: manager,
+    body: { unit_id: 'u-21', category_id: 'cat-sk', metode: 'TEMPLATE' },
+  });
+  await send('versions/' + skVer, {
+    method: 'PATCH', cookie: manager,
+    body: {
+      judul: 'SK Penomoran Sekretariat ' + suffix,
+      nomor: '',
+      tgl_dokumen: '2026-01-01',
+      tgl_berlaku: '2026-01-01',
+      edit_version: 1,
+      sections: { PERIHAL: 'Penetapan alur SK.', MENETAPKAN: 'Keputusan resmi.' },
+    },
+  });
+  await send('versions/' + skVer + '/submit', { method: 'POST', cookie: manager });
+  // Unit manager (manager2) cannot review cat-sk because verifier_unit_ids is SEK
+  await send('versions/' + skVer + '/review', {
+    method: 'POST', cookie: manager2, body: { aksi: 'SETUJUI', nomor: 'RSAN/SK/999/' + suffix }, status: 403,
+  });
+  // SEK user sees it in GET /api/reviews and approves with official nomor
+  const { body: sekReviews } = await send('reviews', { cookie: sekUser });
+  assert(sekReviews.items.some((v) => v.id === skVer));
+  const officialSkNomor = 'RSAN/SK/SEK/' + suffix;
+  await send('versions/' + skVer + '/review', {
+    method: 'POST', cookie: sekUser, body: { aksi: 'SETUJUI', nomor: officialSkNomor },
+  });
+  const approvedSk = (await send('versions/' + skVer, { cookie: staff })).body;
+  assert.equal(approvedSk.nomor, officialSkNomor);
+
+  // Pure STAF user whose unit_home is a verifier unit (e.g. MUTU) with no userUnits assignment
+  const { body: { id: mutUnitId } } = await send('admin/units', {
+    method: 'POST', cookie: admin,
+    body: { kode: 'MUT' + suffix.slice(0, 3).toUpperCase(), nama: 'MUTU ' + suffix },
+  });
+  await send('admin/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      nik: '1993.07.03',
+      nama: 'Staf Mutu ' + suffix,
+      unit_home: 'MUTU ' + suffix,
+      peran: 'STAF',
+      password: demoPassword,
+    },
+  });
+  const { cookie: mutuStaffInit } = await actor('1993.07.03');
+  const { cookie: mutuStaff } = await send('auth/password', {
+    method: 'POST', cookie: mutuStaffInit, body: { password: 'PasswordUAT1' },
+  });
+  await send('admin/categories/cat-sk', {
+    method: 'PATCH', cookie: admin,
+    body: { verifier_unit_ids: [sekUnitId, mutUnitId] },
+  });
+  const { body: { versionId: skVer2 } } = await send('documents', {
+    method: 'POST', cookie: manager,
+    body: { unit_id: 'u-21', category_id: 'cat-sk', metode: 'TEMPLATE' },
+  });
+  await send('versions/' + skVer2, {
+    method: 'PATCH', cookie: manager,
+    body: {
+      judul: 'SK Verifikasi Staf Mutu ' + suffix,
+      nomor: '',
+      tgl_dokumen: '2026-01-01',
+      tgl_berlaku: '2026-01-01',
+      edit_version: 1,
+      sections: { PERIHAL: 'Uji staf unit verifikator.', MENETAPKAN: 'Disetujui oleh Staf Mutu.' },
+    },
+  });
+  await send('versions/' + skVer2 + '/submit', { method: 'POST', cookie: manager });
+  // Staf from other unit (IGD) still gets 403
+  await send('reviews', { cookie: staff, status: 403 });
+  await send('versions/' + skVer2 + '/review', {
+    method: 'POST', cookie: staff, body: { aksi: 'SETUJUI', nomor: 'RSAN/SK/IGD/' + suffix }, status: 403,
+  });
+  // Staf Mutu cannot author docs or review SPO, but CAN see & approve cat-sk
+  await send('documents', {
+    method: 'POST', cookie: mutuStaff,
+    body: { unit_id: mutUnitId, category_id: 'cat-spo', metode: 'TEMPLATE' }, status: 403,
+  });
+  await send('versions/' + soloSpoVer + '/review', {
+    method: 'POST', cookie: mutuStaff, body: { aksi: 'KEMBALIKAN', catatan: 'Ditolak' }, status: 403,
+  });
+  const { body: mutuReviews } = await send('reviews', { cookie: mutuStaff });
+  assert(mutuReviews.items.some((v) => v.id === skVer2));
+  const officialSkNomor2 = 'RSAN/SK/MUT/' + suffix;
+  await send('versions/' + skVer2 + '/review', {
+    method: 'POST', cookie: mutuStaff, body: { aksi: 'SETUJUI', nomor: officialSkNomor2 },
+  });
+  assert.equal((await send('versions/' + skVer2, { cookie: staff })).body.nomor, officialSkNomor2);
+
+  // Verify default verifier_unit_ids resolution in GET /api/state:
+  // unconfigured non-SPO (e.g. cat-kebijakan) -> [sekUnitId, mutUnitId]; SPO -> []
+  const currentState = (await send('state', { cookie: admin })).body;
+  const defaultKebijakan = currentState.categories.find((c) => c.id === 'cat-kebijakan');
+  const defaultSpo = currentState.categories.find((c) => c.id === 'cat-spo');
+  assert.deepEqual(defaultKebijakan.verifier_unit_ids, [sekUnitId, mutUnitId]);
+  assert.deepEqual(defaultSpo.verifier_unit_ids, []);
+
+  // Explicitly overriding non-SPO to OWNER_MANAGER (verifier_unit_ids: []) persists across state & encode/decode
+  await send('admin/categories/cat-kebijakan', {
+    method: 'PATCH', cookie: admin,
+    body: { verifier_unit_ids: [] },
+  });
+  const afterOverrideState = (await send('state', { cookie: admin })).body;
+  const overriddenKebijakan = afterOverrideState.categories.find((c) => c.id === 'cat-kebijakan');
+  assert.equal(overriddenKebijakan.verifier_mode, 'OWNER_MANAGER');
+  assert.deepEqual(overriddenKebijakan.verifier_unit_ids, []);
+
+  // Verify google-store encodeTables / decodeCloudTables preserves verifier_mode & verifier_unit_ids
+  const encodedCats = googleStore.encodeTables(afterOverrideState);
+  const decodedCats = googleStore.decodeCloudTables(encodedCats);
+  const decodedSkCat = decodedCats.categories.find((c) => c.id === 'cat-sk');
+  const decodedKebijakanCat = decodedCats.categories.find((c) => c.id === 'cat-kebijakan');
+  assert.deepEqual(decodedSkCat.verifier_unit_ids, [sekUnitId, mutUnitId]);
+  assert.equal(decodedKebijakanCat.verifier_mode, 'OWNER_MANAGER');
+  assert.deepEqual(decodedKebijakanCat.verifier_unit_ids, []);
+  assert(mgr2UserId);
+  console.log('Lulus alur Manajer/Ka. Instalasi, anti-self-approve, penomoran saat verifikasi, dan verifikator per kategori (Sekretariat).');
 }
 
 try {
