@@ -221,6 +221,7 @@ async function run() {
   }
   await send('auth/login', { method: 'POST', body: { nik, password: 'PasswordUAT1' }, status: 429 });
   const reset = await send('admin/users/' + id + '/reset', { method: 'POST', cookie: admin });
+  assert.equal(reset.body.temporaryPassword, 'annisa123');
   await send('documents', { cookie: changed, status: 401 });
   await send('auth/login', { method: 'POST', body: { nik, password: reset.body.temporaryPassword } });
 

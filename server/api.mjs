@@ -893,7 +893,7 @@ async function admin(data, user, method, parts, input) {
     if (method === 'POST' && parts[2] === 'reset') {
       const profile = find(list, id, 'Pengguna');
       conflict(profile.id !== user.id, 'Gunakan menu profil untuk mengubah password sendiri.');
-      const password = 'Aa1-' + randomBytes(12).toString('base64url');
+      const password = DEFAULT_USER_PASSWORD;
       profile.password_hash = await bcrypt.hash(password, 12);
       profile.must_change_password = true;
       delete data.attempts[profile.nik];
