@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { parseUserImportText } from '../lib/format.js';
+import { extractDocSequenceNumber, parseUserImportText } from '../lib/format.js';
+import { checkNumberDateSequenceWarning } from '../lib/domain.js';
 
 const http = process.env.JDIH_TEST_URL;
 const root = http ? null : await mkdtemp(path.join(os.tmpdir(), 'jdih-test-'));
@@ -932,6 +933,90 @@ async function run() {
   assert.deepEqual(decodedKebijakanCat.verifier_unit_ids, []);
   assert(mgr2UserId);
   console.log('Lulus alur Manajer/Ka. Instalasi, anti-self-approve, penomoran saat verifikasi, dan verifikator per kategori (Sekretariat).');
+
+  // 1. Sequence number + date warning helper assertions
+  assert.equal(extractDocSequenceNumber('RSAN/SK/1/DIR/012'), 12);
+  assert.equal(extractDocSequenceNumber('005/SK/2026'), 5);
+  assert.equal(extractDocSequenceNumber('0006'), 6);
+  const seqWarnState = {
+    documents: [{ id: 'doc-seq-1', category_id: 'cat-sk' }],
+    versions: [{ id: 'ver-seq-1', document_id: 'doc-seq-1', status: 'DISETUJUI', nomor: '005/SK/2026', tgl_dokumen: '2026-10-21' }],
+  };
+  const seqWarn = checkNumberDateSequenceWarning(seqWarnState, {
+    nomor: '0006/SK/2026',
+    tgl_dokumen: '2026-10-17',
+    category_id: 'cat-sk',
+    document_id: 'doc-seq-2',
+    version_id: 'ver-seq-2',
+  });
+  assert(seqWarn && seqWarn.type === 'HIGHER_NUM_EARLIER_DATE');
+
+  // 2. Non-SPO revisions are rejected (422)
+  const skDocId = approvedSk.document_id;
+  await send('documents/' + skDocId + '/revisions', { method: 'POST', cookie: manager, status: 422 });
+
+  // 3. Individual decider (Fiska Fasihi) vs Mutu/Sekretariat observer (read-only history) + decider PDF edit
+  const { body: { id: fiskaUserId } } = await send('admin/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      nik: '1994.08.04',
+      nama: 'Fiska Fasihi',
+      unit_home: 'Kesekretariatan ' + suffix,
+      peran: 'STAF',
+      password: demoPassword,
+    },
+  });
+  const { cookie: fiskaInit } = await actor('1994.08.04');
+  const { cookie: fiska } = await send('auth/password', {
+    method: 'POST', cookie: fiskaInit, body: { password: 'PasswordUAT1' },
+  });
+  await send('admin/categories/cat-sk', {
+    method: 'PATCH', cookie: admin,
+    body: { verifier_unit_ids: [sekUnitId, mutUnitId], verifier_user_ids: [fiskaUserId] },
+  });
+  const { body: { versionId: skVer3 } } = await send('documents', {
+    method: 'POST', cookie: manager,
+    body: { unit_id: 'u-21', category_id: 'cat-sk', metode: 'UPLOAD' },
+  });
+  const dummyPdf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+  const { body: { uploadId: skUpload1 } } = await send('versions/' + skVer3 + '/files', {
+    method: 'POST', cookie: manager,
+    body: { name: 'sk-awal.pdf', size: dummyPdf.length, kind: 'PDF' },
+  });
+  await send('versions/' + skVer3 + '/files/' + skUpload1, {
+    method: 'PUT', cookie: manager, headers: { 'upload-offset': '0' }, body: dummyPdf,
+  });
+  await send('versions/' + skVer3 + '/submit', {
+    method: 'POST', cookie: manager,
+    body: { edit_version: 1, judul: 'SK Khusus Fiska ' + suffix, revisi_label: '00', tgl_dokumen: '2026-10-21', tgl_berlaku: '2026-10-21' },
+  });
+  // Mutu & Sekretariat observers CANNOT decide on skVer3 (403) and do not see pending skVer3 in /reviews
+  await send('versions/' + skVer3 + '/review', {
+    method: 'POST', cookie: mutuStaff, body: { aksi: 'SETUJUI', nomor: 'RSAN/SK/OBS/' + suffix }, status: 403,
+  });
+  await send('versions/' + skVer3 + '/review', {
+    method: 'POST', cookie: sekUser, body: { aksi: 'SETUJUI', nomor: 'RSAN/SK/OBS/' + suffix }, status: 403,
+  });
+  const { body: mutuObsReviews } = await send('reviews', { cookie: mutuStaff });
+  assert(!mutuObsReviews.items.some((v) => v.id === skVer3));
+  assert(mutuObsReviews.items.some((v) => v.id === skVer2));
+
+  // Fiska (decider) CAN replace PDF while MENUNGGU_VERIFIKASI and then approve
+  const editedPdf = Buffer.from('%PDF-1.4\n%edited\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+  const { body: { uploadId: skUpload2 } } = await send('versions/' + skVer3 + '/files', {
+    method: 'POST', cookie: fiska,
+    body: { name: 'sk-revisi-editor.pdf', size: editedPdf.length, kind: 'PDF' },
+  });
+  await send('versions/' + skVer3 + '/files/' + skUpload2, {
+    method: 'PUT', cookie: fiska, headers: { 'upload-offset': '0' }, body: editedPdf,
+  });
+  await send('versions/' + skVer3 + '/review', {
+    method: 'POST', cookie: fiska, body: { aksi: 'SETUJUI', nomor: 'RSAN/SK/FSK/' + suffix },
+  });
+  // After approval, observer CAN see skVer3 in Riwayat Keputusan (/api/reviews)
+  const { body: mutuObsAfter } = await send('reviews', { cookie: mutuStaff });
+  assert(mutuObsAfter.items.some((v) => v.id === skVer3));
+  console.log('Lulus validasi urutan nomor-tanggal, pembatasan verifikator perorangan (Fiska), observer Mutu/Sekretariat, larangan revisi non-SPO, dan edit PDF saat verifikasi.');
 }
 
 try {

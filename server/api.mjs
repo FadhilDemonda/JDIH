@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { checkFile, fileStream, loadSeed, loadState, saveChunk, saveState, serialize } from './store.mjs';
 import { backupSpreadsheet, beginCloudUpload, cloudEnabled, ensureUnitFolder, removeEmptyUnitFolder, renameUnitFolder, syncDocumentDriveFolders, trashCloudFile } from './google-store.mjs';
 import { renderDocumentPdf } from './pdf.mjs';
-import { getDefaultVerifierUnitIds, mapJabatanToRole, mergeUnitHome, parseUnitImportCsv, resolveImportUnits, resolveUnitHomeIds } from '../lib/format.js';
+import { getDefaultVerifierUnitIds, getDefaultVerifierUserIds, isSpoCategoryLike, mapJabatanToRole, mergeUnitHome, parseUnitImportCsv, resolveImportUnits, resolveUnitHomeIds } from '../lib/format.js';
 
 const MINUTE = 60_000;
 const MAX_FILE = 20 * 1024 * 1024;
@@ -104,7 +104,7 @@ function normalizeNik(raw) {
   return text;
 }
 
-function normalizeCategory(category, idx = 0, units = null) {
+function normalizeCategory(category, idx = 0, units = null, users = null) {
   const allowTemplate = category?.allow_template !== false;
   const rawLayout = String(category?.layout_type || '').trim().toUpperCase();
   const layoutType = !allowTemplate
@@ -128,6 +128,17 @@ function normalizeCategory(category, idx = 0, units = null) {
         : (Array.isArray(units)
             ? getDefaultVerifierUnitIds(units, { ...category, layout_type: layoutType })
             : []));
+  const hasExplicitUserIds = Array.isArray(category?.verifier_user_ids);
+  const explicitUserIds = hasExplicitUserIds
+    ? Array.from(new Set(category.verifier_user_ids.map((id) => String(id || '').trim()).filter(Boolean)))
+    : [];
+  const verifierUserIds = verifierMode === 'OWNER_MANAGER'
+    ? []
+    : (hasExplicitUserIds
+        ? explicitUserIds
+        : (Array.isArray(users)
+            ? getDefaultVerifierUserIds(users, { ...category, layout_type: layoutType })
+            : []));
   return {
     ...category,
     urutan: Number.isSafeInteger(urutan) && urutan >= 1 ? urutan : idx + 1,
@@ -137,6 +148,7 @@ function normalizeCategory(category, idx = 0, units = null) {
     layout_type: layoutType,
     verifier_mode: verifierMode,
     verifier_unit_ids: verifierUnitIds,
+    ...(hasExplicitUserIds || verifierUserIds.length > 0 ? { verifier_user_ids: verifierUserIds } : {}),
     sections: Array.isArray(category?.sections) ? category.sections : [],
   };
 }
@@ -266,6 +278,14 @@ function activeVerifierUnitIds(data, category) {
   return configured.filter((uid) => data.units.some((unit) => unit.id === uid && unit.is_active));
 }
 
+function activeVerifierUserIds(data, category) {
+  if (String(category?.verifier_mode || '').trim().toUpperCase() === 'OWNER_MANAGER') return [];
+  const configured = Array.isArray(category?.verifier_user_ids)
+    ? category.verifier_user_ids
+    : getDefaultVerifierUserIds(data.users, category);
+  return configured.filter((uid) => data.users.some((u) => u.id === uid && u.is_active));
+}
+
 function userBelongsToVerifierUnit(data, user, unitIds) {
   if (user.is_super_admin) return true;
   if (unitIds.some((uid) => canAuthor(data, user, uid))) return true;
@@ -275,6 +295,10 @@ function userBelongsToVerifierUnit(data, user, unitIds) {
 
 function verifiersForDocument(data, doc) {
   const category = data.categories.find((c) => c.id === doc.category_id);
+  const verifierUserIds = activeVerifierUserIds(data, category);
+  if (verifierUserIds.length > 0) {
+    return verifierUserIds.map((user_id) => ({ user_id }));
+  }
   const verifierUnitIds = activeVerifierUnitIds(data, category);
   if (verifierUnitIds.length > 0) {
     const ids = new Set();
@@ -293,9 +317,14 @@ function verifiersForDocument(data, doc) {
   return managers(data, doc.unit_id);
 }
 
-function isDocumentVerifier(data, user, doc) {
+function isDocumentDecider(data, user, doc) {
+  if (!user || !user.is_active || !doc) return false;
   if (user.is_super_admin) return true;
   const category = data.categories.find((c) => c.id === doc.category_id);
+  const verifierUserIds = activeVerifierUserIds(data, category);
+  if (verifierUserIds.length > 0) {
+    return verifierUserIds.includes(user.id);
+  }
   const verifierUnitIds = activeVerifierUnitIds(data, category);
   if (verifierUnitIds.length > 0) {
     return userBelongsToVerifierUnit(data, user, verifierUnitIds);
@@ -303,17 +332,41 @@ function isDocumentVerifier(data, user, doc) {
   return hasRole(data, user, 'MANAJER', doc.unit_id);
 }
 
+function isDocumentObserver(data, user, doc) {
+  if (!user || !user.is_active || !doc) return false;
+  if (isDocumentDecider(data, user, doc)) return false;
+  const category = data.categories.find((c) => c.id === doc.category_id);
+  const verifierUserIds = activeVerifierUserIds(data, category);
+  if (verifierUserIds.length === 0) return false;
+  const verifierUnitIds = activeVerifierUnitIds(data, category);
+  return verifierUnitIds.length > 0 && userBelongsToVerifierUnit(data, user, verifierUnitIds);
+}
+
+function isDocumentVerifier(data, user, doc) {
+  return isDocumentDecider(data, user, doc) || isDocumentObserver(data, user, doc);
+}
+
 function isAnyVerifier(data, user) {
   if (user.is_super_admin || hasRole(data, user, 'MANAJER')) return true;
   return data.categories.some((cat) => {
     if (cat.is_active === false) return false;
+    const verifierUserIds = activeVerifierUserIds(data, cat);
+    if (verifierUserIds.includes(user.id)) return true;
     const verifierUnitIds = activeVerifierUnitIds(data, cat);
     return verifierUnitIds.length > 0 && userBelongsToVerifierUnit(data, user, verifierUnitIds);
   });
 }
 
+function canDecideReview(data, user, version, doc) {
+  return isDocumentDecider(data, user, doc) && Boolean(version.submitted_at);
+}
+
+function canObserveReview(data, user, version, doc) {
+  return isDocumentObserver(data, user, doc) && ['DISETUJUI', 'DIKEMBALIKAN'].includes(version.status) && Boolean(version.submitted_at);
+}
+
 function canReview(data, user, version, doc) {
-  return isDocumentVerifier(data, user, doc) && Boolean(version.submitted_at);
+  return canDecideReview(data, user, version, doc) || canObserveReview(data, user, version, doc);
 }
 
 function canRead(data, user, version, doc) {
@@ -350,7 +403,8 @@ function snapshot(data, user) {
     const doc = documentById.get(version.document_id);
     return canAuthor(data, user, doc.unit_id) || canReview(data, user, version, doc);
   });
-  const references = new Set(versions.flatMap((v) => [v.created_by, v.approved_by]).concat(reviewLogs.map((log) => log.user_id)));
+  const categoryVerifierUserIds = data.categories.flatMap((c) => activeVerifierUserIds(data, c));
+  const references = new Set(versions.flatMap((v) => [v.created_by, v.approved_by]).concat(reviewLogs.map((log) => log.user_id)).concat(categoryVerifierUserIds));
   return {
     ...base,
     users: data.users.filter((u) => user.is_super_admin || u.id === user.id || references.has(u.id))
@@ -359,12 +413,15 @@ function snapshot(data, user) {
       && data.units.some((unit) => unit.id === entry.unit_id && unit.is_active))),
     units: data.units.map(({ drive_folder_id, ...unit }) => ({ ...unit, has_manager: user.is_super_admin || managers(data, unit.id).some((entry) => entry.user_id !== user.id) })),
     categories: sortCategories(data.categories.map((category, idx) => {
-      const normalized = normalizeCategory(category, idx, data.units);
+      const normalized = normalizeCategory(category, idx, data.units, data.users);
+      const verifierUserIds = activeVerifierUserIds(data, normalized);
       const verifierUnitIds = activeVerifierUnitIds(data, normalized);
-      const hasVerifier = verifierUnitIds.length > 0
-        ? (user.is_super_admin || data.users.some((u) =>
-            u.is_active && u.id !== user.id && userBelongsToVerifierUnit(data, u, verifierUnitIds)))
-        : null;
+      const hasVerifier = verifierUserIds.length > 0
+        ? (user.is_super_admin || verifierUserIds.some((uid) => uid !== user.id))
+        : (verifierUnitIds.length > 0
+            ? (user.is_super_admin || data.users.some((u) =>
+                u.is_active && u.id !== user.id && userBelongsToVerifierUnit(data, u, verifierUnitIds)))
+            : null);
       return { ...normalized, has_verifier: hasVerifier };
     })),
     documents: data.documents.filter((doc) => documentIds.has(doc.id)),
@@ -417,7 +474,8 @@ function authorizeReplay(data, user, route, parts, input) {
   if (route === 'versions') {
     const version = find(data.versions, id, 'Versi');
     const doc = find(data.documents, version.document_id, 'Dokumen');
-    if (action === 'review') allowed(canReview(data, user, version, doc) && (user.is_super_admin || version.created_by !== user.id));
+    if (action === 'review') allowed(canDecideReview(data, user, version, doc) && (user.is_super_admin || version.created_by !== user.id));
+    else if (action === 'files' && version.status === PENDING && isDocumentDecider(data, user, doc) && (user.is_super_admin || version.created_by !== user.id)) allowed(true);
     else allowed(canAuthor(data, user, doc.unit_id));
   }
 }
@@ -952,6 +1010,16 @@ async function admin(data, user, method, parts, input) {
       }
       return unique;
     }
+    function validateVerifierUserIds(raw) {
+      if (raw === undefined || raw === null) return [];
+      invalid(Array.isArray(raw), 'Daftar pengguna verifikator tidak valid.');
+      const unique = Array.from(new Set(raw.map((uid) => String(uid || '').trim()).filter(Boolean)));
+      for (const uid of unique) {
+        const target = data.users.find((u) => u.id === uid && u.is_active);
+        invalid(Boolean(target), 'Pengguna verifikator tidak ditemukan atau tidak aktif.');
+      }
+      return unique;
+    }
     if (method === 'POST' && !id) {
       const kode = textField(input.kode, 'Kode jenis dokumen', 30).toUpperCase().replace(/\s+/g, '_');
       invalid(CATEGORY_CODE.test(kode), 'Kode jenis dokumen hanya boleh huruf, angka, tanda hubung (-), atau garis bawah (_).');
@@ -975,6 +1043,9 @@ async function admin(data, user, method, parts, input) {
       const verifierUnitIds = input.verifier_unit_ids === undefined
         ? getDefaultVerifierUnitIds(data.units, { kode, layout_type: layoutType })
         : validateVerifierUnitIds(input.verifier_unit_ids);
+      const verifierUserIds = input.verifier_user_ids === undefined
+        ? getDefaultVerifierUserIds(data.users, { kode, layout_type: layoutType })
+        : validateVerifierUserIds(input.verifier_user_ids);
       const category = normalizeCategory({
         id: nextId(list, 'cat', 3),
         kode,
@@ -985,8 +1056,9 @@ async function admin(data, user, method, parts, input) {
         allow_template: allowTemplate,
         layout_type: layoutType,
         template_version: templateVersion,
-        verifier_mode: verifierUnitIds.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER',
+        verifier_mode: verifierUnitIds.length > 0 || verifierUserIds.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER',
         verifier_unit_ids: verifierUnitIds,
+        verifier_user_ids: verifierUserIds,
         sections,
       });
       list.push(category);
@@ -1029,11 +1101,15 @@ async function admin(data, user, method, parts, input) {
         invalid((nextSections || []).length >= 1, 'Tambahkan minimal satu bagian template sebelum mengaktifkan mode template.');
       }
       const hasVerifierInput = input.verifier_unit_ids !== undefined;
+      const hasVerifierUserInput = input.verifier_user_ids !== undefined;
       const nextVerifierUnitIds = hasVerifierInput
         ? validateVerifierUnitIds(input.verifier_unit_ids)
         : normalized.verifier_unit_ids;
-      const nextVerifierMode = hasVerifierInput
-        ? (nextVerifierUnitIds.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER')
+      const nextVerifierUserIds = hasVerifierUserInput
+        ? validateVerifierUserIds(input.verifier_user_ids)
+        : (Array.isArray(normalized.verifier_user_ids) ? normalized.verifier_user_ids : []);
+      const nextVerifierMode = (hasVerifierInput || hasVerifierUserInput)
+        ? ((nextVerifierUnitIds.length > 0 || nextVerifierUserIds.length > 0) ? 'UNIT_VERIFIER' : 'OWNER_MANAGER')
         : normalized.verifier_mode;
       Object.assign(category, {
         kode,
@@ -1046,6 +1122,7 @@ async function admin(data, user, method, parts, input) {
         template_version: templateVersion,
         verifier_mode: nextVerifierMode,
         verifier_unit_ids: nextVerifierUnitIds,
+        verifier_user_ids: nextVerifierUserIds,
         sections: nextSections,
       });
       data.categories = sortCategories(list.map((c, idx) => normalizeCategory(c, idx)));
@@ -1104,6 +1181,8 @@ async function documents(data, user, method, parts, input, url) {
   conflict(published.length && !hasOpenVersion(data, doc), 'Selesaikan revisi terbuka atau terbitkan dokumen terlebih dahulu.');
   if (method === 'POST' && action === 'revisions') {
     conflict(doc.status_aktif === 'AKTIF', 'Aktifkan kembali dokumen sebelum membuat revisi.');
+    const docCategory = data.categories.find((c) => c.id === doc.category_id);
+    invalid(isSpoCategoryLike(docCategory), 'Dokumen non-SPO tidak menggunakan alur revisi berantai. Unggah dokumen baru bila menggantikan regulasi.');
     const from = currentVersion(published);
     return { versionId: draft(data, doc, user, from.metode, from).id };
   }
@@ -1183,18 +1262,24 @@ async function versionFiles(data, user, version, doc, method, id, input, request
     return new Response(await fileStream(file), { headers: fileHeaders(file.mime, file.nama, download, file.size) });
   }
 
-  allowed(canAuthor(data, user, doc.unit_id));
+  const isPendingVerifierEdit = Boolean(
+    user
+    && version.status === PENDING
+    && isDocumentDecider(data, user, doc)
+    && (user.is_super_admin || version.created_by !== user.id)
+  );
+  allowed(canAuthor(data, user, doc.unit_id) || isPendingVerifierEdit);
   const isEditableDraft = EDITABLE.includes(version.status);
   const isApprovedTemplate = version.status === APPROVED && version.metode === 'TEMPLATE';
   if (method === 'POST' && !id) {
     const requestedKind = input.kind || 'PDF';
-    conflict(isEditableDraft || (isApprovedTemplate && requestedKind === 'PDF'), 'Versi terkunci.');
+    conflict(isEditableDraft || (isApprovedTemplate && requestedKind === 'PDF') || (isPendingVerifierEdit && requestedKind === 'PDF'), 'Versi terkunci.');
     return startUpload(data, user, version, doc, input);
   }
   if (method === 'PUT' && id) {
     const file = find(data.uploads, id, 'Unggahan');
     allowed(file.versionId === version.id && (user.is_super_admin || file.userId === user.id));
-    conflict(isEditableDraft || (isApprovedTemplate && file.kind === 'PDF'), 'Versi terkunci.');
+    conflict(isEditableDraft || (isApprovedTemplate && file.kind === 'PDF') || (isPendingVerifierEdit && file.kind === 'PDF'), 'Versi terkunci.');
     conflict(file.expires > now() || file.ready, 'Sesi unggah kedaluwarsa.');
     const rawOffset = request.headers.get('upload-offset') || '';
     const offset = Number(rawOffset);
@@ -1226,6 +1311,7 @@ async function versionFiles(data, user, version, doc, method, id, input, request
       if (file.kind !== 'LAMPIRAN') version.attachments = version.attachments.filter((g) => g.kind !== file.kind);
       version.attachments.push({ id: file.id, nama: file.nama, ukuran: file.ukuran, mime: file.mime, kind: file.kind });
       if (isApprovedTemplate) documentLog(data, doc, user, 'UNGGAH_SCAN', file.nama);
+      if (isPendingVerifierEdit && file.kind === 'PDF') reviewLog(data, version, user, 'EDIT_PDF', 'Memperbarui berkas PDF melalui Editor PDF.');
     }
     return { offset: file.offset, ready: file.ready };
   }
@@ -1263,7 +1349,7 @@ async function versions(data, user, method, parts, input, request, url) {
   if (method === 'GET' && !action) return safeVersion(version);
 
   if (method === 'POST' && action === 'review') {
-    allowed(canReview(data, user, version, doc) && (user.is_super_admin || version.created_by !== user.id));
+    allowed(canDecideReview(data, user, version, doc) && (user.is_super_admin || version.created_by !== user.id));
     conflict(version.status === PENDING, 'Pengajuan sudah diproses atau ditarik.');
     invalid(['SETUJUI', 'KEMBALIKAN'].includes(input.aksi), 'Keputusan tidak valid.');
     const approved = input.aksi === 'SETUJUI';

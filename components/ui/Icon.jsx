@@ -77,6 +77,11 @@ const PATHS = {
       <circle cx="10" cy="10" r="2.2" />
     </>
   ),
+  externalLink: (
+    <>
+      <path d="M11 3.5h5.5V9M16.5 3.5L9.5 10.5M14.5 11.5v4a1.5 1.5 0 01-1.5 1.5H5a1.5 1.5 0 01-1.5-1.5V7A1.5 1.5 0 015 5.5h4" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 18, className = '' }) {

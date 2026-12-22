@@ -9,12 +9,13 @@ import { RowMenu } from '@/components/ui/RowMenu';
 import {
   categoryAllowsTemplate,
   getActiveVerifierUnitIds,
+  getActiveVerifierUserIds,
   getCurrentUser,
   getSortedCategories,
   isCategoryActive,
   isSpoCategoryLayout,
 } from '@/lib/domain';
-import { getDefaultVerifierUnitIds, isSpoCategoryLike } from '@/lib/format';
+import { getDefaultVerifierUnitIds, getDefaultVerifierUserIds, isSpoCategoryLike } from '@/lib/format';
 
 const SECTION_TYPE_OPTIONS = [
   { value: 'textarea', label: 'Paragraf' },
@@ -31,7 +32,7 @@ function createEmptySection() {
   return { code: '', label: '', type: 'textarea' };
 }
 
-function buildInitialDraft(modalState, categories, units = []) {
+function buildInitialDraft(modalState, categories, units = [], users = []) {
   if (!modalState) {
     return {
       kode: '',
@@ -42,6 +43,7 @@ function buildInitialDraft(modalState, categories, units = []) {
       layout_type: 'STANDARD',
       template_version: '1',
       verifier_unit_ids: [],
+      verifier_user_ids: [],
       sections: [createEmptySection()],
     };
   }
@@ -57,12 +59,14 @@ function buildInitialDraft(modalState, categories, units = []) {
       layout_type: 'STANDARD',
       template_version: '1',
       verifier_unit_ids: getDefaultVerifierUnitIds(units, { kode: '', layout_type: 'STANDARD' }),
+      verifier_user_ids: getDefaultVerifierUserIds(users, { kode: '', layout_type: 'STANDARD' }),
       sections: [{ code: 'TUJUAN', label: 'Tujuan', type: 'textarea' }],
     };
   }
   const allowTpl = categoryAllowsTemplate(category);
   const layoutType = isSpoCategoryLayout(category) ? 'SPO' : 'STANDARD';
   const verifierUnitIds = Array.isArray(category.verifier_unit_ids) ? [...category.verifier_unit_ids] : [];
+  const verifierUserIds = Array.isArray(category.verifier_user_ids) ? [...category.verifier_user_ids] : [];
   const clonedSections = (category.sections || []).map((s) => ({
     code: mode === 'duplicate' ? '' : (s.code || ''),
     label: s.label || '',
@@ -78,6 +82,7 @@ function buildInitialDraft(modalState, categories, units = []) {
       layout_type: layoutType,
       template_version: '1',
       verifier_unit_ids: verifierUnitIds,
+      verifier_user_ids: verifierUserIds,
       sections: clonedSections.length ? clonedSections : (allowTpl ? [createEmptySection()] : []),
     };
   }
@@ -90,6 +95,7 @@ function buildInitialDraft(modalState, categories, units = []) {
     layout_type: layoutType,
     template_version: String(category.template_version || 1),
     verifier_unit_ids: verifierUnitIds,
+    verifier_user_ids: verifierUserIds,
     sections: clonedSections.length ? clonedSections : (allowTpl ? [createEmptySection()] : []),
   };
 }
@@ -108,12 +114,13 @@ function serializeStructure(sections, layoutType, allowTemplate) {
   });
 }
 
-function CategoryFormModal({ modalState, categories, units, saving, onClose, onSave }) {
+function CategoryFormModal({ modalState, categories, units, users, saving, onClose, onSave }) {
   const dialogRef = useRef(null);
-  const [form, setForm] = useState(() => buildInitialDraft(modalState, categories, units));
-  const [verifierMode, setVerifierMode] = useState(() =>
-    (buildInitialDraft(modalState, categories, units).verifier_unit_ids?.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER')
-  );
+  const [form, setForm] = useState(() => buildInitialDraft(modalState, categories, units, users));
+  const [verifierMode, setVerifierMode] = useState(() => {
+    const init = buildInitialDraft(modalState, categories, units, users);
+    return init.verifier_unit_ids?.length > 0 || init.verifier_user_ids?.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER';
+  });
   const [verifierTouched, setVerifierTouched] = useState(false);
   const [autoBump, setAutoBump] = useState(true);
   const [formErr, setFormErr] = useState('');
@@ -125,9 +132,13 @@ function CategoryFormModal({ modalState, categories, units, saving, onClose, onS
     const el = dialogRef.current;
     if (!el) return;
     if (modalState) {
-      const initial = buildInitialDraft(modalState, categories, units);
+      const initial = buildInitialDraft(modalState, categories, units, users);
       setForm(initial);
-      setVerifierMode(initial.verifier_unit_ids?.length > 0 ? 'UNIT_VERIFIER' : 'OWNER_MANAGER');
+      setVerifierMode(
+        initial.verifier_unit_ids?.length > 0 || initial.verifier_user_ids?.length > 0
+          ? 'UNIT_VERIFIER'
+          : 'OWNER_MANAGER'
+      );
       setVerifierTouched(false);
       setAutoBump(true);
       setFormErr('');
@@ -135,7 +146,7 @@ function CategoryFormModal({ modalState, categories, units, saving, onClose, onS
     } else if (el.open) {
       el.close();
     }
-  }, [modalState, categories, units]);
+  }, [modalState, categories, units, users]);
 
   const availableVerifierUnitOptions = useMemo(() => {
     const selected = new Set(form.verifier_unit_ids || []);
@@ -149,6 +160,19 @@ function CategoryFormModal({ modalState, categories, units, saving, onClose, onS
         .map((u) => ({ value: u.id, label: `${u.kode} · ${u.nama}` })),
     ];
   }, [units, form.verifier_unit_ids]);
+
+  const availableVerifierUserOptions = useMemo(() => {
+    const selected = new Set(form.verifier_user_ids || []);
+    return [
+      {
+        value: '',
+        label: selected.size ? 'Tambah verifikator perorangan...' : 'Pilih verifikator pemutus (opsional)...',
+      },
+      ...(users || [])
+        .filter((u) => u.is_active !== false && !selected.has(u.id))
+        .map((u) => ({ value: u.id, label: `${u.nama} (${u.nik})` })),
+    ];
+  }, [users, form.verifier_user_ids]);
 
   const structureChanged = useMemo(() => {
     if (!isEdit || !origCategory) return false;
@@ -242,8 +266,9 @@ function CategoryFormModal({ modalState, categories, units, saving, onClose, onS
     }
 
     const verifierUnitIds = verifierMode === 'UNIT_VERIFIER' ? (form.verifier_unit_ids || []) : [];
-    if (verifierMode === 'UNIT_VERIFIER' && verifierUnitIds.length === 0) {
-      setFormErr('Pilih minimal satu unit verifikator untuk mode Unit Verifikator Tertentu.');
+    const verifierUserIds = verifierMode === 'UNIT_VERIFIER' ? (form.verifier_user_ids || []) : [];
+    if (verifierMode === 'UNIT_VERIFIER' && verifierUnitIds.length === 0 && verifierUserIds.length === 0) {
+      setFormErr('Pilih minimal satu unit atau pengguna verifikator untuk mode Verifikator Khusus.');
       return;
     }
 
@@ -256,6 +281,7 @@ function CategoryFormModal({ modalState, categories, units, saving, onClose, onS
       layout_type: form.allow_template ? form.layout_type : 'STANDARD',
       template_version: templateVersion,
       verifier_unit_ids: verifierUnitIds,
+      verifier_user_ids: verifierUserIds,
       sections: cleanedSections,
     };
 
@@ -429,67 +455,134 @@ function CategoryFormModal({ modalState, categories, units, saving, onClose, onS
               </div>
 
               {verifierMode === 'UNIT_VERIFIER' ? (
-                <div className="field col-12">
-                  <label id="lbl-cat-verifier-unit" htmlFor="cat-verifier-unit">
-                    Pilih Unit Verifikator <span className="req-mark">*</span>
-                  </label>
-                  <CustomSelect
-                    id="cat-verifier-unit"
-                    ariaLabelledBy="lbl-cat-verifier-unit"
-                    value=""
-                    options={availableVerifierUnitOptions}
-                    onChange={(val) => {
-                      if (!val) return;
-                      setVerifierTouched(true);
-                      setForm((prev) => (
-                        prev.verifier_unit_ids.includes(val)
-                          ? prev
-                          : { ...prev, verifier_unit_ids: [...prev.verifier_unit_ids, val] }
-                      ));
-                      if (formErr) setFormErr('');
-                    }}
-                  />
-                  {form.verifier_unit_ids.length > 0 ? (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
-                      {form.verifier_unit_ids.map((uid) => {
-                        const u = units.find((item) => item.id === uid);
-                        const label = u ? `${u.kode} · ${u.nama}` : uid;
-                        return (
-                          <span
-                            key={uid}
-                            className="status-pill status-info"
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                          >
-                            <span>{label}</span>
-                            <button
-                              type="button"
-                              aria-label={`Hapus ${label}`}
-                              onClick={() => {
-                                setVerifierTouched(true);
-                                setForm((prev) => ({
-                                  ...prev,
-                                  verifier_unit_ids: prev.verifier_unit_ids.filter((id) => id !== uid),
-                                }));
-                                if (formErr) setFormErr('');
-                              }}
-                              style={{
-                                background: 'none',
-                                border: 0,
-                                padding: 0,
-                                color: 'inherit',
-                                cursor: 'pointer',
-                                fontWeight: 700,
-                                lineHeight: 1,
-                              }}
+                <>
+                  <div className="field col-12">
+                    <label id="lbl-cat-verifier-user" htmlFor="cat-verifier-user">
+                      Verifikator Pemutus (Perorangan, opsional)
+                    </label>
+                    <CustomSelect
+                      id="cat-verifier-user"
+                      ariaLabelledBy="lbl-cat-verifier-user"
+                      value=""
+                      options={availableVerifierUserOptions}
+                      onChange={(val) => {
+                        if (!val) return;
+                        setVerifierTouched(true);
+                        setForm((prev) => (
+                          prev.verifier_user_ids.includes(val)
+                            ? prev
+                            : { ...prev, verifier_user_ids: [...prev.verifier_user_ids, val] }
+                        ));
+                        if (formErr) setFormErr('');
+                      }}
+                    />
+                    <p className="field-help">
+                      Jika diisi (mis. Fiska Fasihi), hanya pengguna terpilih (+ Super Admin) yang dapat menyetujui/mengembalikan. Unit di bawah hanya memantau Riwayat Keputusan.
+                    </p>
+                    {form.verifier_user_ids?.length > 0 ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                        {form.verifier_user_ids.map((uid) => {
+                          const targetUser = (users || []).find((item) => item.id === uid);
+                          const label = targetUser ? targetUser.nama : uid;
+                          return (
+                            <span
+                              key={uid}
+                              className="status-pill status-success"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                             >
-                              ×
-                            </button>
-                          </span>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </div>
+                              <span>{label}</span>
+                              <button
+                                type="button"
+                                aria-label={`Hapus ${label}`}
+                                onClick={() => {
+                                  setVerifierTouched(true);
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    verifier_user_ids: prev.verifier_user_ids.filter((id) => id !== uid),
+                                  }));
+                                  if (formErr) setFormErr('');
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: 0,
+                                  padding: 0,
+                                  color: 'inherit',
+                                  cursor: 'pointer',
+                                  fontWeight: 700,
+                                  lineHeight: 1,
+                                }}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="field col-12">
+                    <label id="lbl-cat-verifier-unit" htmlFor="cat-verifier-unit">
+                      Unit Verifikator / Pemantau Riwayat
+                    </label>
+                    <CustomSelect
+                      id="cat-verifier-unit"
+                      ariaLabelledBy="lbl-cat-verifier-unit"
+                      value=""
+                      options={availableVerifierUnitOptions}
+                      onChange={(val) => {
+                        if (!val) return;
+                        setVerifierTouched(true);
+                        setForm((prev) => (
+                          prev.verifier_unit_ids.includes(val)
+                            ? prev
+                            : { ...prev, verifier_unit_ids: [...prev.verifier_unit_ids, val] }
+                        ));
+                        if (formErr) setFormErr('');
+                      }}
+                    />
+                    {form.verifier_unit_ids.length > 0 ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                        {form.verifier_unit_ids.map((uid) => {
+                          const u = units.find((item) => item.id === uid);
+                          const label = u ? `${u.kode} · ${u.nama}` : uid;
+                          return (
+                            <span
+                              key={uid}
+                              className="status-pill status-info"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                            >
+                              <span>{label}</span>
+                              <button
+                                type="button"
+                                aria-label={`Hapus ${label}`}
+                                onClick={() => {
+                                  setVerifierTouched(true);
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    verifier_unit_ids: prev.verifier_unit_ids.filter((id) => id !== uid),
+                                  }));
+                                  if (formErr) setFormErr('');
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: 0,
+                                  padding: 0,
+                                  color: 'inherit',
+                                  cursor: 'pointer',
+                                  fontWeight: 700,
+                                  lineHeight: 1,
+                                }}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                </>
               ) : null}
 
               {form.allow_template ? (
@@ -937,6 +1030,7 @@ export function AdminCategoriesView() {
         modalState={modalState}
         categories={sortedCategories}
         units={activeUnits}
+        users={state.users}
         saving={saving}
         onClose={() => setModalState(null)}
         onSave={handleSaveModal}

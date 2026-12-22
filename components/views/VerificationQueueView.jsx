@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Icon } from '@/components/ui/Icon';
-import { canVerifyDocument, getCategory, getCurrentUser, getUnit, getUser, isAnyVerifier } from '@/lib/domain';
+import { canDecideDocument, canObserveDocumentHistory, canVerifyDocument, getCategory, getCurrentUser, getUnit, getUser, isAnyDecider, isAnyVerifier } from '@/lib/domain';
 import { formatDateID, formatTimestamp, getStatusBadge } from '@/lib/format';
 
 export function VerificationQueueView() {
@@ -16,36 +16,42 @@ export function VerificationQueueView() {
 
   const user = getCurrentUser(state);
   const allowed = isAnyVerifier(state, user);
+  const isObserverOnly = allowed && !isAnyDecider(state, user);
 
   useEffect(() => {
     if (!allowed) {
       router.replace('/403');
       return;
     }
+    if (isObserverOnly && verifikasiTab !== 'RIWAYAT') {
+      setVerifikasiTab('RIWAYAT');
+    }
     refreshState();
-  }, [allowed, router, refreshState]);
+  }, [allowed, isObserverOnly, verifikasiTab, setVerifikasiTab, router, refreshState]);
 
   const pending = useMemo(() => {
-    if (!allowed) return [];
+    if (!allowed || isObserverOnly) return [];
     return state.versions.filter((v) => {
       if (v.status !== 'MENUNGGU_VERIFIKASI') return false;
       if (!user.is_super_admin && v.created_by === user.id) return false;
       const doc = state.documents.find((d) => d.id === v.document_id);
-      return doc && canVerifyDocument(state, user, doc);
+      return doc && canDecideDocument(state, user, doc);
     });
-  }, [allowed, state, user]);
+  }, [allowed, isObserverOnly, state, user]);
 
   const history = useMemo(() => {
     if (!allowed) return [];
     return state.versions.filter((v) => {
       if (!['DISETUJUI', 'DIKEMBALIKAN'].includes(v.status)) return false;
       const doc = state.documents.find((d) => d.id === v.document_id);
-      return doc && canVerifyDocument(state, user, doc);
+      return doc && (canDecideDocument(state, user, doc) || canObserveDocumentHistory(state, user, doc));
     });
   }, [allowed, state, user]);
 
+  const activeTab = isObserverOnly ? 'RIWAYAT' : verifikasiTab;
+
   const rows = useMemo(() => {
-    const raw = verifikasiTab === 'MENUNGGU' ? pending : history;
+    const raw = activeTab === 'MENUNGGU' ? pending : history;
     return raw.slice().sort((a, b) => {
       const cmpJudul = () => (a.judul || '').localeCompare(b.judul || '', 'id', { sensitivity: 'base' });
       switch (verifikasiSort) {
@@ -74,21 +80,27 @@ export function VerificationQueueView() {
         }
       }
     });
-  }, [verifikasiTab, pending, history, verifikasiSort, state]);
+  }, [activeTab, pending, history, verifikasiSort, state]);
 
   if (!allowed) return null;
 
-  const tabs = [
-    { key: 'MENUNGGU', id: 'tab-menunggu', label: `Menunggu Verifikasi (${pending.length})` },
-    { key: 'RIWAYAT', id: 'tab-riwayat', label: `Riwayat Keputusan (${history.length})` },
-  ];
+  const tabs = isObserverOnly
+    ? [{ key: 'RIWAYAT', id: 'tab-riwayat', label: `Riwayat Keputusan (${history.length})` }]
+    : [
+        { key: 'MENUNGGU', id: 'tab-menunggu', label: `Menunggu Verifikasi (${pending.length})` },
+        { key: 'RIWAYAT', id: 'tab-riwayat', label: `Riwayat Keputusan (${history.length})` },
+      ];
 
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Antrean Verifikasi Dokumen</h1>
-          <p className="page-subtitle">Periksa kelengkapan metadata, tetapkan nomor dokumen resmi, serta cek isi PDF pengajuan yang menjadi wewenang Anda.</p>
+          <h1 className="page-title">{isObserverOnly ? 'Riwayat Keputusan Verifikasi' : 'Antrean Verifikasi Dokumen'}</h1>
+          <p className="page-subtitle">
+            {isObserverOnly
+              ? 'Mode pantau: hanya menampilkan riwayat keputusan verifikasi untuk unit terkait.'
+              : 'Periksa kelengkapan metadata, tetapkan nomor dokumen resmi, serta cek isi PDF pengajuan yang menjadi wewenang Anda.'}
+          </p>
         </div>
       </div>
 
@@ -102,7 +114,7 @@ export function VerificationQueueView() {
                 type="button"
                 role="tab"
                 id={tab.id}
-                aria-selected={verifikasiTab === tab.key}
+                aria-selected={activeTab === tab.key}
                 onClick={() => setVerifikasiTab(tab.key)}
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -141,8 +153,8 @@ export function VerificationQueueView() {
         {rows.length === 0 ? (
           <div className="empty-state">
             <Icon name="check" />
-            <h3>{verifikasiTab === 'RIWAYAT' ? 'Belum ada keputusan verifikasi' : 'Tidak ada pengajuan menunggu verifikasi'}</h3>
-            <p>{verifikasiTab === 'RIWAYAT' ? 'Keputusan untuk unit yang Anda bawahi akan muncul di sini.' : 'Pengajuan baru dari unit yang Anda bawahi akan muncul di sini.'}</p>
+            <h3>{activeTab === 'RIWAYAT' ? 'Belum ada keputusan verifikasi' : 'Tidak ada pengajuan menunggu verifikasi'}</h3>
+            <p>{activeTab === 'RIWAYAT' ? 'Keputusan untuk unit yang Anda bawahi akan muncul di sini.' : 'Pengajuan baru dari unit yang Anda bawahi akan muncul di sini.'}</p>
           </div>
         ) : (
           <div className="review-queue-results">

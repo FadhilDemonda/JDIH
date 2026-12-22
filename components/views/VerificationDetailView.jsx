@@ -8,8 +8,10 @@ import { AnnotationList, DocumentPreviewStage } from '@/components/preview/Docum
 import { Icon } from '@/components/ui/Icon';
 import { fileUrl, versionPath } from '@/lib/api';
 import {
-  canVerifyDocument,
+  canDecideDocument,
+  canObserveDocumentHistory,
   checkNumberConflict,
+  checkNumberDateSequenceWarning,
   getCategory,
   getCurrentUser,
   getScanPdfAttachment,
@@ -33,8 +35,10 @@ export function VerificationDetailView({ versionId }) {
   const user = getCurrentUser(state);
   const ver = state.versions.find((v) => v.id === versionId && v.status !== 'DIHAPUS');
   const doc = ver ? state.documents.find((d) => d.id === ver.document_id) : null;
-  const authorized = Boolean(ver && ver.submitted_at && doc && canVerifyDocument(state, user, doc));
-  const canDecide = authorized && ver.status === 'MENUNGGU_VERIFIKASI' && (user.is_super_admin || ver.created_by !== user.id);
+  const isDecider = Boolean(ver && ver.submitted_at && doc && canDecideDocument(state, user, doc));
+  const isObserver = Boolean(ver && ver.submitted_at && doc && canObserveDocumentHistory(state, user, doc) && ['DISETUJUI', 'DIKEMBALIKAN'].includes(ver.status));
+  const authorized = isDecider || isObserver;
+  const canDecide = isDecider && ver.status === 'MENUNGGU_VERIFIKASI' && (user.is_super_admin || ver.created_by !== user.id);
   const noteStorageKey = canDecide ? `jdih-review:${ver.id}:${ver.submitted_at}:${user.id}` : '';
 
   const [draftNotes, setDraftNotes] = useState({ key: '', notes: [] });
@@ -43,10 +47,10 @@ export function VerificationDetailView({ versionId }) {
   const draftAnnotations = draftNotes.key === noteStorageKey ? draftNotes.notes : [];
 
   useEffect(() => {
-    if (!ver || !ver.submitted_at || !doc || !canVerifyDocument(state, user, doc)) {
+    if (!authorized) {
       router.replace('/403');
     }
-  }, [ver, doc, state, user, router]);
+  }, [authorized, router]);
 
   useEffect(() => {
     setIssuedNomor(ver?.nomor || '');
@@ -110,6 +114,13 @@ export function VerificationDetailView({ versionId }) {
   const liveNomorErr = nomorErr || (nomorConflict && !nomorConflict.sameDoc
     ? `Nomor sudah dipakai oleh ${nomorConflict.conflict.judul}`
     : '');
+  const seqWarning = canDecide && trimmedNomor ? checkNumberDateSequenceWarning(state, {
+    nomor: trimmedNomor,
+    tgl_dokumen: ver.tgl_dokumen,
+    category_id: doc.category_id,
+    document_id: doc.id,
+    version_id: ver.id,
+  }) : null;
 
   async function handleApprove() {
     if (!trimmedNomor) {
@@ -130,6 +141,9 @@ export function VerificationDetailView({ versionId }) {
             Dokumen <strong>{ver.judul}</strong> (<span className="tabular">{trimmedNomor}</span> · Rev {ver.revisi_label}) akan langsung diterbitkan dan dapat dibaca seluruh staf.
           </p>
           <p><strong>Mulai berlaku pada {formatDateID(ver.tgl_berlaku)}.</strong></p>
+          {seqWarning ? (
+            <p className="field-warning" role="status">{seqWarning.message}</p>
+          ) : null}
           {draftAnnotations.length > 0 ? (
             <p>{draftAnnotations.length} catatan sorotan belum dikirim dan akan dibuang jika dokumen diterbitkan.</p>
           ) : null}
@@ -192,6 +206,14 @@ export function VerificationDetailView({ versionId }) {
             {ver.nomor || 'Belum bernomor'} · {unit ? unit.nama : '-'} · Diajukan {formatTimestamp(ver.submitted_at)} oleh {submitter?.nama || '-'}
           </p>
         </div>
+        {canDecide && (ver.metode === 'UPLOAD' || scanAtt) ? (
+          <div className="page-actions">
+            <Link href={`/edit-pdf?versionId=${ver.id}`} className="btn btn-secondary">
+              <Icon name="edit" size={16} />
+              <span>Edit PDF</span>
+            </Link>
+          </div>
+        ) : null}
       </div>
 
       <div className="workbench-grid">
@@ -238,6 +260,9 @@ export function VerificationDetailView({ versionId }) {
                   <p id="err-review-nomor" className="field-error" role="alert" hidden={!liveNomorErr}>
                     {liveNomorErr}
                   </p>
+                  {seqWarning ? (
+                    <p className="field-warning" role="status">{seqWarning.message}</p>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -293,6 +318,15 @@ export function VerificationDetailView({ versionId }) {
 
       {canDecide ? (
         <div className="bottom-action-bar">
+          <a
+            href="https://jdih.kemkes.go.id"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-ghost"
+          >
+            <Icon name="externalLink" size={16} />
+            <span>Cek JDIH Kemenkes</span>
+          </a>
           <button type="button" className="btn btn-danger" disabled={saving} onClick={handleReturn}>
             Kembalikan dengan Catatan
           </button>

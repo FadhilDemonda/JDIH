@@ -3586,3 +3586,392 @@ html[data-theme="dark"] .theme-svg-moon {
     padding: 0;
   }
 }
+
+
+/* ===== Number-Date Sequence Warning ===== */
+.field-warning {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  color: #92400e;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+[data-theme="dark"] .field-warning {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+/* ===== Quick Non-SPO PDF Dropzone ===== */
+.dropzone-pdf {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 20px;
+  border: 2px dashed var(--border-strong, var(--border-subtle));
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface-subtle, var(--surface));
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.dropzone-pdf:hover,
+.dropzone-pdf:focus-visible,
+.dropzone-pdf.is-dragover {
+  border-color: var(--primary);
+  background: rgba(22, 163, 74, 0.06);
+  outline: none;
+}
+
+.dropzone-pdf.has-file {
+  border-style: solid;
+  border-color: var(--primary);
+}
+
+.dropzone-pdf-selected,
+.dropzone-pdf-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.upload-progress-box {
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(22, 163, 74, 0.1);
+  color: var(--primary-text);
+  font-size: var(--text-sm);
+}
+
+/* ===== Local Browser PDF Editor ===== */
+.pdf-editor-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pdf-editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle, var(--surface));
+}
+
+.pdf-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdf-toolbar-select,
+.pdf-mini-select {
+  width: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: var(--text-sm);
+}
+
+.pdf-editor-workspace {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+.pdf-editor-workspace.with-preview {
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .pdf-editor-workspace.with-preview {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pdf-editor-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pdf-editor-pane .pdf-editor-toolbar {
+  position: sticky;
+  top: 12px;
+  z-index: 5;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.pdf-preview-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.pdf-editor-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pdf-block-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pdf-block-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pdf-block-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pdf-rich-input {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-canvas, var(--surface));
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  outline: none;
+}
+
+.pdf-rich-input:focus {
+  border-color: var(--primary);
+}
+
+.pdf-rich-input.align-center {
+  text-align: center;
+}
+
+.pdf-rich-input.align-right {
+  text-align: right;
+}
+
+.pdf-list-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pdf-list-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 6px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px dashed var(--border-subtle);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pdf-list-row:hover {
+  border-color: var(--primary);
+  background: rgba(22, 163, 74, 0.03);
+}
+
+.pdf-list-num {
+  padding-top: 8px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  cursor: grab;
+  text-align: center;
+}
+
+.pdf-list-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pdf-editor-preview {
+  position: sticky;
+  top: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  background: #e5e7eb;
+}
+
+[data-theme="dark"] .pdf-editor-preview {
+  background: #1f2937;
+}
+
+.pdf-a4-preview-page {
+  background: #ffffff;
+  color: #111827;
+  padding: 32px 36px;
+  min-height: 520px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  line-height: 1.5;
+}
+
+.pdf-a4-preview-page p {
+  margin: 0 0 8px;
+}
+
+.pdf-preview-list {
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+.pdf-preview-list li {
+  margin-bottom: 5px;
+}
+
+
+/* ===== Live Canvas Overlay PDF Editor ===== */
+.pdf-page-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.pdf-canvas-stage {
+  background: #ffffff;
+  border-radius: var(--radius-sm, 6px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  overflow: hidden;
+}
+
+.pdf-canvas-frame {
+  position: relative;
+  width: 100%;
+}
+
+.pdf-canvas-el {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pdf-overlay-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.pdf-overlay-box {
+  position: absolute;
+  cursor: pointer;
+  border: 1px dashed transparent;
+  border-radius: 3px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+  color: #111827;
+  font-size: 9.5px;
+  line-height: 1.32;
+  overflow: hidden;
+}
+
+.pdf-overlay-box:hover {
+  border-color: rgba(22, 163, 74, 0.75);
+  background: rgba(22, 163, 74, 0.08);
+}
+
+.pdf-overlay-box.is-selected {
+  border: 1.5px solid var(--primary);
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.22);
+}
+
+.pdf-overlay-box.is-modified {
+  padding: 0;
+  border-radius: 0;
+}
+
+.pdf-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pdf-canvas-frame.is-area-mode {
+  cursor: crosshair;
+  user-select: none;
+  touch-action: none;
+}
+
+.pdf-canvas-frame.is-area-mode .pdf-overlay-box {
+  pointer-events: none;
+}
+
+.pdf-marquee-box {
+  position: absolute;
+  border: 1.5px dashed var(--primary);
+  background: rgba(22, 163, 74, 0.14);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.pdf-color-input {
+  width: 28px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+
+.pdf-pt-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pdf-pt-input {
+  width: 58px;
+  min-height: 32px;
+  padding: 4px 6px;
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+.pdf-overlay-list-grid {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.pdf-overlay-list-row {
+  display: grid;
+  align-items: start;
+}
+
+.pdf-overlay-list-num {
+  white-space: nowrap;
+}
+
+.pdf-block-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.16);
+}

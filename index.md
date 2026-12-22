@@ -56,3 +56,10 @@
 | 15 | Admin Manajer | `#/admin/manajer` | Super Admin |
 | 16 | Admin Jenis Dokumen | `#/admin/jenis-dokumen` | Super Admin |
 | 17 | Akses Ditolak | `#/403` | Semua |
+| 18 | Unggah Cepat Non-SPO | `/pengajuan/cepat` | Koordinator/SPV, Manajer, Super Admin |
+| 19 | Editor PDF Lokal | `/edit-pdf` | Verifikator Pemutus, Super Admin |
+
+## Modul Tambahan (Next.js App)
+- `lib/pdf-editor.js` — Ekstraksi blok teks PDF (`pdfjs-dist`) dan generator PDF A4 lokal (`pdf-lib`) di browser.
+- `components/views/QuickNonSpoSubmitView.jsx` — Alur unggah cepat PDF non-SPO (drag & drop 1 langkah tanpa revisi).
+- `components/views/PdfEditorView.jsx` — Editor blok & daftar UU bernomor (geser urutan otomatis renumber, format teks, unduh/terapkan PDF).

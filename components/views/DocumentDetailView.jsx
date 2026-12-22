@@ -18,6 +18,7 @@ import {
   getScanPdfAttachment,
   getUnit,
   getUser,
+  isSpoCategoryLayout,
 } from '@/lib/domain';
 import { formatDateID, formatTimestamp } from '@/lib/format';
 
@@ -386,7 +387,7 @@ export function DocumentDetailView({ docId }) {
           <Icon name="download" />
           <span>{detailPreviewMode === 'SCAN' && detailScanAtt ? 'Unduh PDF Hasil Scan' : 'Unduh PDF'}</span>
         </button>
-        {canManage && doc.status_aktif === 'AKTIF' ? (
+        {canManage && doc.status_aktif === 'AKTIF' && isSpoCategoryLayout(cat, doc) ? (
           <button type="button" className="btn btn-primary" disabled={saving} onClick={handleCreateRevision}>
             Buat Revisi
           </button>

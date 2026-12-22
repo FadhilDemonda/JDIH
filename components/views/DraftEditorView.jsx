@@ -10,6 +10,7 @@ import { api, fileUrl, uploadChunkedFile, versionPath } from '@/lib/api';
 import {
   canEditUnit,
   checkNumberConflict,
+  checkNumberDateSequenceWarning,
   draftInput,
   getActiveVerifierUnitIds,
   getCategory,
@@ -337,6 +338,13 @@ export function DraftEditorView({ versionId }) {
   const secEntries = ver.template_sections || cat?.sections || [];
   const otherFiles = (ver.attachments || []).filter((file) => file.kind !== 'PDF');
   const nomorError = errors.nomor || (conflictInfo && !conflictInfo.sameDoc ? `Nomor sudah dipakai oleh ${conflictInfo.conflict.judul}` : '');
+  const seqWarning = !isLocked ? checkNumberDateSequenceWarning(state, {
+    nomor: draft.nomor,
+    tgl_dokumen: draft.tgl_dokumen,
+    category_id: doc.category_id,
+    document_id: doc.id,
+    version_id: ver.id,
+  }) : null;
 
   return (
     <>
@@ -421,6 +429,9 @@ export function DraftEditorView({ versionId }) {
                 <p id="err-nomor" className="field-error" role="alert" hidden={!nomorError && !conflictInfo?.sameDoc}>
                   {nomorError || (conflictInfo?.sameDoc ? 'Nomor sudah dipakai versi terbit dokumen ini.' : '')}
                 </p>
+                {seqWarning ? (
+                  <p className="field-warning" role="status">{seqWarning.message}</p>
+                ) : null}
               </div>
 
               <div className="field col-4">

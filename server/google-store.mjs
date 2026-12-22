@@ -37,7 +37,7 @@ const columns = {
   Users: 'id nik nama unit_home is_super_admin is_active must_change_password password_hash',
   Units: 'id kode nama drive_folder_id is_active',
   User_Units: 'id user_id nama_user unit_id nama_unit peran is_active',
-  Categories: 'id kode label contoh_nomor template_version urutan is_active allow_template layout_type verifier_mode verifier_unit_ids sections',
+  Categories: 'id kode label contoh_nomor template_version urutan is_active allow_template layout_type verifier_mode verifier_unit_ids verifier_user_ids sections',
   Documents: 'id unit_id nama_unit category_id jenis_dokumen status_aktif alasan_tidak_aktif tgl_tidak_aktif created_by created_by_id',
   Document_Versions: 'id document_id revisi_label judul nomor tgl_dokumen tgl_berlaku kata_kunci ringkasan_perubahan metode status template_version template_sections edit_version created_by created_by_id submitted_at approved_at approved_by approved_by_id return_note attachment_ids',
   Version_Sections: 'id version_id section_code urut isi',
@@ -47,7 +47,7 @@ const columns = {
   Notifications: 'id user_id nama_user jenis target_id url pesan is_read is_relevant created_at',
   Operations: 'id user_id nama_user aksi fingerprint result expires',
 };
-const jsonFields = new Set(['sections', 'template_sections', 'attachment_ids', 'offsets', 'result', 'annotations', 'verifier_unit_ids']);
+const jsonFields = new Set(['sections', 'template_sections', 'attachment_ids', 'offsets', 'result', 'annotations', 'verifier_unit_ids', 'verifier_user_ids']);
 
 const unavailable = (message) => Object.assign(new Error(message), { unavailable: true });
 

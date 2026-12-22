@@ -149,6 +149,10 @@ export function SubmissionListView() {
       <div className="page-header">
         <h1 className="page-title">Pengajuan Unit</h1>
         <div className="page-actions">
+          <Link href="/pengajuan/cepat" className="btn btn-secondary">
+            <Icon name="upload" />
+            <span>Unggah Cepat Non-SPO</span>
+          </Link>
           <Link href="/pengajuan/baru" className="btn btn-primary">
             <Icon name="plus" />
             <span>Buat Dokumen</span>

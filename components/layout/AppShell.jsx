@@ -25,7 +25,9 @@ function resolveRouteTitle(pathname) {
   if (pathname.startsWith('/dokumen/')) return 'Detail Dokumen';
   if (pathname === '/pengajuan') return 'Pengajuan Unit';
   if (pathname === '/pengajuan/baru') return 'Buat Dokumen Baru';
+  if (pathname === '/pengajuan/cepat') return 'Tambah PDF';
   if (pathname.startsWith('/pengajuan/')) return 'Edit Draf Dokumen';
+  if (pathname === '/edit-pdf') return 'Editor PDF';
   if (pathname === '/verifikasi') return 'Antrean Verifikasi';
   if (pathname.startsWith('/verifikasi/')) return 'Detail Verifikasi';
   if (pathname === '/notifikasi') return 'Notifikasi';
@@ -126,6 +128,12 @@ export function AppShell({ children }) {
             { href: '/dokumen', label: 'Daftar Dokumen', icon: 'doc', active: isPublicDocRoute },
           ],
         },
+        {
+          title: 'Referensi Eksternal',
+          items: [
+            { href: 'https://jdih.kemkes.go.id', label: 'JDIH Kemenkes', icon: 'externalLink', external: true },
+          ],
+        },
       ];
     }
     const pendingCount = getPendingVerificationCountFor(state, user);
@@ -157,7 +165,13 @@ export function AppShell({ children }) {
         label: 'Pengajuan Unit',
         icon: 'edit',
         count: draftCount,
-        active: pathname.startsWith('/pengajuan'),
+        active: pathname.startsWith('/pengajuan') && pathname !== '/pengajuan/cepat',
+      });
+      result[0].items.push({
+        href: '/pengajuan/cepat',
+        label: 'Tambah PDF',
+        icon: 'upload',
+        active: pathname === '/pengajuan/cepat',
       });
     }
 
@@ -193,6 +207,13 @@ export function AppShell({ children }) {
         ],
       });
     }
+
+    result.push({
+      title: 'Referensi Eksternal',
+      items: [
+        { href: 'https://jdih.kemkes.go.id', label: 'JDIH Kemenkes', icon: 'externalLink', external: true },
+      ],
+    });
 
     result.push({
       title: 'Akun',
@@ -320,20 +341,35 @@ export function AppShell({ children }) {
           {groups.map((group) => (
             <div key={group.title} className="nav-group">
               <div className="nav-group-title">{group.title}</div>
-              {group.items.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`nav-item${item.active ? ' active' : ''}`}
-                  aria-current={item.active ? 'page' : undefined}
-                >
-                  <span className="nav-item-left">
-                    <Icon name={item.icon} />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.count > 0 ? <span className="nav-count">{item.count}</span> : null}
-                </Link>
-              ))}
+              {group.items.map((item) =>
+                item.external ? (
+                  <a
+                    key={item.href}
+                    href={item.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="nav-item"
+                  >
+                    <span className="nav-item-left">
+                      <Icon name={item.icon} />
+                      <span>{item.label}</span>
+                    </span>
+                  </a>
+                ) : (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`nav-item${item.active ? ' active' : ''}`}
+                    aria-current={item.active ? 'page' : undefined}
+                  >
+                    <span className="nav-item-left">
+                      <Icon name={item.icon} />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.count > 0 ? <span className="nav-count">{item.count}</span> : null}
+                  </Link>
+                )
+              )}
             </div>
           ))}
         </nav>

@@ -9,7 +9,9 @@ import { Icon } from '@/components/ui/Icon';
 import {
   categoryAllowsTemplate,
   getActiveVerifierUnitIds,
+  getActiveVerifierUserIds,
   getCurrentUser,
+  getMyUnitIds,
   getSortedCategories,
   getUserUnitsFor,
   isAnyAuthor,
@@ -40,15 +42,21 @@ export function NewDocumentView() {
     [state.categories]
   );
 
+  const defaultUnitId = useMemo(() => {
+    if (!allowedUnits.length) return '';
+    const myIds = getMyUnitIds(state, user);
+    return myIds.find((id) => allowedUnits.some((u) => u.id === id)) || allowedUnits[0]?.id || '';
+  }, [allowedUnits, state, user]);
+
   useEffect(() => {
     if (!allowed) {
       router.replace('/403');
       return;
     }
     if (!draftStep1.unitId || !allowedUnits.some((u) => u.id === draftStep1.unitId)) {
-      setDraftStep1((prev) => ({ ...prev, unitId: allowedUnits[0]?.id || '' }));
+      setDraftStep1((prev) => ({ ...prev, unitId: defaultUnitId }));
     }
-  }, [allowed, allowedUnits, draftStep1.unitId, setDraftStep1, router]);
+  }, [allowed, allowedUnits, defaultUnitId, draftStep1.unitId, setDraftStep1, router]);
 
   useEffect(() => {
     if (!allowed || !activeCategories.length) return;
@@ -162,7 +170,18 @@ export function NewDocumentView() {
                 Verifikator &amp; penerbit nomor:{' '}
                 <strong>
                   {(() => {
+                    const verifierUserIds = getActiveVerifierUserIds(state, selectedCategory);
                     const verifierIds = getActiveVerifierUnitIds(state, selectedCategory);
+                    if (verifierUserIds.length > 0) {
+                      const userNames = verifierUserIds
+                        .map((uid) => state.users.find((u) => u.id === uid)?.nama || uid)
+                        .join(', ');
+                      if (!verifierIds.length) return userNames;
+                      const unitNames = verifierIds
+                        .map((uid) => state.units.find((u) => u.id === uid)?.nama || uid)
+                        .join(', ');
+                      return `${userNames} (pantau riwayat: ${unitNames})`;
+                    }
                     if (!verifierIds.length) return 'Manajer / Ka. Instalasi unit pemilik';
                     return verifierIds
                       .map((uid) => state.units.find((u) => u.id === uid)?.nama || uid)
