@@ -2105,6 +2105,31 @@ export async function handleApi(request, [route, ...parts]) {
           if (res?.ok) fetchedByKey[key] = res;
         }
       }
+      const matchedEntries = toFetch
+        .map((item) => ({ item, fetched: fetchedByKey[item.key] }))
+        .filter(({ fetched }) => fetched?.ok && fetched?.matched);
+      if (matchedEntries.length > 0) {
+        try {
+          await serialize(async () => {
+            const data = await loadState();
+            if (!data) return;
+            data.externalRegulations ||= [];
+            let dirty = false;
+            const nowTs = clock();
+            for (const { item, fetched } of matchedEntries) {
+              const reg = upsertRegulation(data, item);
+              if (reg.is_manual_override) continue;
+              reg.status = fetched.status;
+              if (fetched.judul) reg.judul = fetched.judul;
+              reg.replaced_by = fetched.replaced_by || '';
+              reg.source_url = fetched.source_url || '';
+              reg.checked_at = nowTs;
+              dirty = true;
+            }
+            if (dirty) await saveState(data);
+          });
+        } catch {}
+      }
       const items = normalizedItems.map((item) => {
         const cached = cachedByKey[item.key];
         if (cached) {

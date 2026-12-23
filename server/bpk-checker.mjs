@@ -4,8 +4,11 @@ const BPK_BASE = 'https://peraturan.bpk.go.id';
 const KEMKES_BASE = 'https://jdih.kemkes.go.id';
 const KEMKES_USER_AGENT = 'JDIH-RS-AnNisa/1.0 (internal compliance lookup)';
 const KEMKES_PREFIX = {
-  PERMENKES: 'peraturan-menteri-kesehatan-nomor-',
-  KEPMENKES: 'keputusan-menteri-kesehatan-nomor-',
+  UU: ['undang-undang-nomor-', 'uu-nomor-'],
+  PP: ['peraturan-pemerintah-nomor-', 'pp-nomor-'],
+  PERPRES: ['peraturan-presiden-nomor-', 'perpres-nomor-'],
+  PERMENKES: ['peraturan-menteri-kesehatan-nomor-'],
+  KEPMENKES: ['keputusan-menteri-kesehatan-nomor-'],
 };
 const TYPE_KEYWORDS = {
   UU: [/\bUU\b/i, /Undang[- ]undang/i],
@@ -103,32 +106,34 @@ function parseDetailHtml(html, detailUrl, reg) {
 }
 
 function buildKemkesCandidateSlugs(reg) {
-  const prefix = KEMKES_PREFIX[reg?.jenis];
-  if (!prefix || !reg?.nomor || !reg?.tahun) return [];
+  const prefixes = KEMKES_PREFIX[reg?.jenis];
+  if (!prefixes?.length || !reg?.nomor || !reg?.tahun) return [];
   const normNomor = normalizeRegulationNomor(reg.nomor);
   const tahun = String(reg.tahun).trim();
   const slugs = [];
 
-  if (/^\d+$/.test(normNomor)) {
-    slugs.push(`${prefix}${normNomor}-tahun-${tahun}`);
-    if (normNomor.length === 1) {
-      slugs.push(`${prefix}0${normNomor}-tahun-${tahun}`);
-    }
-  } else {
-    const compact = normNomor.toLowerCase().replace(/[^a-z0-9]+/g, '');
-    if (compact) {
-      slugs.push(`${prefix}${compact}`);
-      if (!compact.endsWith(tahun)) {
-        slugs.push(`${prefix}${compact}-tahun-${tahun}`);
+  for (const prefix of prefixes) {
+    if (/^\d+$/.test(normNomor)) {
+      slugs.push(`${prefix}${normNomor}-tahun-${tahun}`);
+      if (normNomor.length === 1) {
+        slugs.push(`${prefix}0${normNomor}-tahun-${tahun}`);
       }
-    }
-    const hyphenated = normNomor.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-    if (hyphenated && hyphenated !== compact) {
-      slugs.push(`${prefix}${hyphenated}`);
+    } else {
+      const compact = normNomor.toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (compact) {
+        slugs.push(`${prefix}${compact}`);
+        if (!compact.endsWith(tahun)) {
+          slugs.push(`${prefix}${compact}-tahun-${tahun}`);
+        }
+      }
+      const hyphenated = normNomor.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      if (hyphenated && hyphenated !== compact) {
+        slugs.push(`${prefix}${hyphenated}`);
+      }
     }
   }
 
-  return Array.from(new Set(slugs)).slice(0, 3);
+  return Array.from(new Set(slugs)).slice(0, 4);
 }
 
 function extractKemkesRelation(html, labelPattern) {
@@ -254,7 +259,7 @@ export async function checkRegulationOnBpk(reg, { fetchImpl = fetch } = {}) {
   try {
     const searchRes = await fetchImpl(searchUrl, {
       headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(5500),
     });
     if (!searchRes.ok) {
       bpkResult = { ok: false, error: `BPK HTTP ${searchRes.status}` };
@@ -268,7 +273,7 @@ export async function checkRegulationOnBpk(reg, { fetchImpl = fetch } = {}) {
         const detailUrl = `${BPK_BASE}${relPath}`;
         const detailRes = await fetchImpl(detailUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(5500),
         });
         if (!detailRes.ok) continue;
         const detailHtml = await detailRes.text();
