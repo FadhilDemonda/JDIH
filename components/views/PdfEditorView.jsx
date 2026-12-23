@@ -9,7 +9,7 @@ import { api, fileUrl, uploadChunkedFile, versionPath } from '@/lib/api';
 import { canDecideDocument, getCurrentUser, getUnit, getVersionRegulations, isAnyDecider } from '@/lib/domain';
 import { formatDateID } from '@/lib/format';
 import { extractRegulationsFromPdfSource } from '@/lib/pdf-regulations';
-import { extractRegulationsFromText, getRegulationStatusBadge, isRevokedStatus } from '@/lib/regulations';
+import { REGULATION_TYPES, extractRegulationsFromText, getRegulationStatusBadge, isRevokedStatus } from '@/lib/regulations';
 import {
   applyOverlaysToOriginalPdf,
   computeFlexibleLineBox,
@@ -33,6 +33,125 @@ function rememberPdfBuffer(key, buffer) {
 
 function makeItemId() {
   return `itm-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function stripHtmlToText(html) {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeHtmlText(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function getReplacementCandidate(reg) {
+  if (!isRevokedStatus(reg?.status)) return null;
+  const raw = String(reg?.replaced_by || '').trim();
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^(?:dicabut|diganti|diubah)\s+(?:dengan|oleh)\s+/i, '')
+    .replace(/[.;,]+$/, '')
+    .trim();
+  if (!cleaned) return null;
+  const parsed = extractRegulationsFromText(cleaned);
+  if (parsed.length !== 1) return null;
+  return {
+    key: parsed[0].key,
+    jenis: parsed[0].jenis,
+    nomor: parsed[0].nomor,
+    tahun: parsed[0].tahun,
+    text: cleaned,
+  };
+}
+
+const LONG_TYPE_REGEX = /^(Undang[- ]Undang|Peraturan\s+Pemerintah\s+Pengganti\s+Undang[- ]Undang|Peraturan\s+Pemerintah|Peraturan\s+Presiden|Peraturan\s+Menteri\s+Kesehatan|Keputusan\s+Menteri\s+Kesehatan)\b/i;
+const ANY_TYPE_REGEX = /^(Undang[- ]Undang|Peraturan\s+Pemerintah\s+Pengganti\s+Undang[- ]Undang|Peraturan\s+Pemerintah|Peraturan\s+Presiden|Peraturan\s+Menteri\s+Kesehatan|(?:Surat\s+)?Keputusan\s+Menteri\s+Kesehatan|Perppu|Perpu|UU|PP|Perpres|Permenkes|PMK|Kepmenkes|KMK)\b/i;
+
+function formatReplacementMatchingStyle(originalPlain, replacement) {
+  if (!replacement) return '';
+  const orig = String(originalPlain || '').trim();
+  const origParsed = extractRegulationsFromText(orig);
+  const origJenis = origParsed[0]?.jenis || '';
+  const usesLongForm = LONG_TYPE_REGEX.test(orig);
+
+  let typeLabel = '';
+  if (origJenis && origJenis === replacement.jenis) {
+    const typeMatch = orig.match(ANY_TYPE_REGEX);
+    if (typeMatch) typeLabel = typeMatch[1];
+  }
+  if (!typeLabel) {
+    const info = REGULATION_TYPES[replacement.jenis];
+    typeLabel = usesLongForm ? (info?.label || replacement.jenis) : (info?.short || replacement.jenis);
+  }
+
+  const usesRI = /\bRI\s+(?:Nomor|No\.?)\b/i.test(orig);
+  const nomorMatch = orig.match(/\b(Nomor|No\.?)\b/i);
+  const nomorWord = nomorMatch ? nomorMatch[1] : (usesLongForm ? 'Nomor' : 'No.');
+  const tentangMatch = replacement.text.match(/\btentang\b.+$/i);
+
+  return `${typeLabel}${usesRI ? ' RI' : ''} ${nomorWord} ${replacement.nomor} Tahun ${replacement.tahun}${tentangMatch ? ` ${tentangMatch[0]}` : ''}`;
+}
+
+function buildReplacedItemHtml(originalHtml, replacement) {
+  const plain = stripHtmlToText(originalHtml);
+  const punctMatch = plain.match(/([.;]+)$/);
+  const trailingPunct = punctMatch ? punctMatch[1] : '';
+  const formatted = formatReplacementMatchingStyle(plain, replacement);
+  return `${escapeHtmlText(formatted)}${trailingPunct}`;
+}
+
+function isBoxCoveredByAny(box, coverBoxes) {
+  if (!box || !coverBoxes?.length) return false;
+  const x1 = Number(box.x) || 0;
+  const x2 = x1 + (Number(box.width) || 0);
+  const y1 = Number(box.yBottom) || 0;
+  const y2 = Number(box.yTop) || 0;
+  const area = Math.max(1, (x2 - x1) * (y2 - y1));
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+
+  for (const cov of coverBoxes) {
+    if (!cov) continue;
+    const cx1 = Number(cov.x) || 0;
+    const cx2 = cx1 + (Number(cov.width) || 0);
+    const cy1 = Number(cov.yBottom) || 0;
+    const cy2 = Number(cov.yTop) || 0;
+    if (cx >= cx1 && cx <= cx2 && cy >= cy1 && cy <= cy2) return true;
+    const ix = Math.max(0, Math.min(x2, cx2) - Math.max(x1, cx1));
+    const iy = Math.max(0, Math.min(y2, cy2) - Math.max(y1, cy1));
+    if ((ix * iy) / area >= 0.5) return true;
+  }
+  return false;
+}
+
+function extractPageBlocksText(blocks) {
+  if (!Array.isArray(blocks) || !blocks.length) return '';
+  const coverBoxes = blocks
+    .filter((b) => b.isCustomArea && b.modified && b.box)
+    .map((b) => b.box);
+
+  const parts = [];
+  for (const b of blocks) {
+    if (!b.isCustomArea && isBoxCoveredByAny(b.box, coverBoxes)) continue;
+    if (b.type === 'list') {
+      const listText = (b.items || []).map((it) => stripHtmlToText(it.html)).filter(Boolean).join('\n');
+      if (listText) parts.push(listText);
+    } else {
+      const lineText = stripHtmlToText(b.html);
+      if (lineText) parts.push(lineText);
+    }
+  }
+  return parts.join('\n');
 }
 
 function getDraftStorageKey(verId, fileName) {
@@ -229,6 +348,9 @@ export function PdfEditorView() {
   const frameRef = useRef(null);
   const pendingDraftRef = useRef(new Map());
   const resizingRef = useRef(null);
+  const basePagesTextRef = useRef([]);
+  const requestedKeysRef = useRef(new Set());
+  const liveCheckTimerRef = useRef(null);
   const [pdfDocProxy, setPdfDocProxy] = useState(null);
 
   const [sourceName, setSourceName] = useState('');
@@ -246,13 +368,59 @@ export function PdfEditorView() {
   const [dragItem, setDragItem] = useState(null);
   const [lastSavedAt, setLastSavedAt] = useState('');
   const [editorRegs, setEditorRegs] = useState({ loading: false, checked: false, items: [] });
+  const [liveRegsByKey, setLiveRegsByKey] = useState({});
+  const [checkingKeys, setCheckingKeys] = useState(() => new Set());
 
-  async function scanPdfRegulations(rawBytes, targetVersionId, { recheckManual = false } = {}) {
-    if (!rawBytes) return;
+  async function buildEffectiveRegulationItems(targetPages, proxyOverride = null) {
+    const activeProxy = proxyOverride || pdfDocProxy;
+    const baseTexts = basePagesTextRef.current || [];
+    const pageTexts = [];
+
+    for (const pg of targetPages || []) {
+      const hasModified = (pg.blocks || []).some((b) => b.modified);
+      if (!hasModified) {
+        const base = baseTexts[pg.pageIndex];
+        const txt = typeof base === 'string' && base.trim() ? base : extractPageBlocksText(pg.blocks);
+        if (txt) pageTexts.push(txt);
+        continue;
+      }
+      if (pg.extracted !== false) {
+        const txt = extractPageBlocksText(pg.blocks);
+        if (txt) pageTexts.push(txt);
+        continue;
+      }
+      if (activeProxy) {
+        try {
+          const { pageModel } = await extractSinglePdfPage(activeProxy, pg.pageIndex + 1);
+          const merged = mergeBlocksIntoPage(pageModel, pg.blocks);
+          const txt = extractPageBlocksText(merged.page.blocks);
+          if (txt) pageTexts.push(txt);
+          continue;
+        } catch {}
+      }
+      const fallback = extractPageBlocksText(pg.blocks);
+      if (fallback) pageTexts.push(fallback);
+    }
+
+    const coveredCount = (targetPages || []).length;
+    for (let i = coveredCount; i < baseTexts.length; i += 1) {
+      if (baseTexts[i]?.trim()) pageTexts.push(baseTexts[i]);
+    }
+
+    return extractRegulationsFromText(pageTexts.join('\n'));
+  }
+
+  async function scanPdfRegulations(rawBytes, targetVersionId, { recheckManual = false, effectiveItems = null } = {}) {
+    if (!rawBytes && !Array.isArray(effectiveItems)) return;
     setEditorRegs((prev) => ({ ...prev, loading: true }));
     try {
-      const extracted = await extractRegulationsFromPdfSource({ data: rawBytes });
-      if (!extracted.items.length) {
+      let items = effectiveItems;
+      if (!Array.isArray(items)) {
+        const extracted = await extractRegulationsFromPdfSource({ data: rawBytes });
+        basePagesTextRef.current = extracted.pagesText || [];
+        items = extracted.items;
+      }
+      if (!items.length && !Array.isArray(effectiveItems)) {
         setEditorRegs((prev) => ({
           loading: false,
           checked: true,
@@ -262,7 +430,7 @@ export function PdfEditorView() {
       }
       if (targetVersionId) {
         const res = await api(versionPath(targetVersionId, '/regulations/sync'), 'POST', {
-          items: extracted.items,
+          items,
           sumber: 'AUTO_PDF',
           replaceAuto: true,
           recheckManual,
@@ -270,14 +438,29 @@ export function PdfEditorView() {
         if (res?.state) setSnapshot(res.state);
         setEditorRegs((prev) => ({ ...prev, loading: false, checked: true }));
       } else {
+        if (!items.length) {
+          setEditorRegs({ loading: false, checked: true, items: [] });
+          return;
+        }
         const res = await api('regulations/check-preview', 'POST', {
-          items: extracted.items,
+          items,
           force: recheckManual,
         });
+        const nextItems = Array.isArray(res?.items) ? res.items : [];
         setEditorRegs({
           loading: false,
           checked: true,
-          items: Array.isArray(res?.items) ? res.items : [],
+          items: nextItems,
+        });
+        setLiveRegsByKey((prev) => {
+          const next = { ...prev };
+          for (const it of nextItems) {
+            if (it?.key) {
+              next[it.key] = it;
+              requestedKeysRef.current.add(it.key);
+            }
+          }
+          return next;
         });
       }
     } catch {
@@ -296,6 +479,10 @@ export function PdfEditorView() {
     setSourceName(name);
     setSelectedBlockId('');
     setCurrentPageIdx(0);
+    setLiveRegsByKey({});
+    setCheckingKeys(new Set());
+    requestedKeysRef.current = new Set();
+    basePagesTextRef.current = [];
     pendingDraftRef.current = new Map();
     originalBytesRef.current = new Uint8Array(buffer.slice(0));
 
@@ -372,7 +559,18 @@ export function PdfEditorView() {
         return proxy;
       });
       if (!first.isScanned) {
-        void scanPdfRegulations(buffer, ver?.id);
+        void (async () => {
+          try {
+            const extracted = await extractRegulationsFromPdfSource({ data: buffer });
+            basePagesTextRef.current = extracted.pagesText || [];
+            if (restoredCount > 0) {
+              const effectiveItems = await buildEffectiveRegulationItems(loadedPages, proxy);
+              void scanPdfRegulations(buffer, ver?.id, { effectiveItems });
+            } else {
+              void scanPdfRegulations(buffer, ver?.id, { effectiveItems: extracted.items });
+            }
+          } catch {}
+        })();
       } else {
         setEditorRegs({ loading: false, checked: true, items: [] });
       }
@@ -448,7 +646,7 @@ export function PdfEditorView() {
   }, [pdfDocProxy]);
 
   useEffect(() => {
-    if (!pdfDocProxy || !canvasRef.current) return undefined;
+    if (loadingPdf || !pdfDocProxy || !canvasRef.current) return undefined;
     let active = true;
     let renderTask = null;
 
@@ -504,7 +702,7 @@ export function PdfEditorView() {
       active = false;
       renderTask?.cancel?.();
     };
-  }, [pdfDocProxy, currentPageIdx]);
+  }, [pdfDocProxy, currentPageIdx, loadingPdf]);
 
   const currentPage = pages[currentPageIdx] || null;
 
@@ -707,6 +905,28 @@ export function PdfEditorView() {
     });
   }
 
+  function findDuplicateRegIndex(items, excludeIdx, targetKey) {
+    if (!Array.isArray(items) || !targetKey) return -1;
+    for (let i = 0; i < items.length; i += 1) {
+      if (i === excludeIdx) continue;
+      const regs = extractRegulationsFromText(stripHtmlToText(items[i]?.html));
+      if (regs.some((r) => r.key === targetKey)) return i;
+    }
+    return -1;
+  }
+
+  function handleAutoReplaceListItem(blockId, itemId, originalHtml, replacement) {
+    updateListItemHtml(blockId, itemId, buildReplacedItemHtml(originalHtml, replacement));
+    touchBlockOrder(blockId);
+    showToast('Teks diperbarui ke peraturan pengganti. Status sedang dicek…', 'success');
+  }
+
+  function handleAutoReplaceLineBlock(blockId, originalHtml, replacement) {
+    updateLineHtml(blockId, buildReplacedItemHtml(originalHtml, replacement));
+    touchBlockOrder(blockId);
+    showToast('Teks diperbarui ke peraturan pengganti. Status sedang dicek…', 'success');
+  }
+
   function selectBlock(blockId) {
     setSelectedBlockId(blockId);
     touchBlockOrder(blockId);
@@ -873,7 +1093,7 @@ export function PdfEditorView() {
     }, 60);
   }
 
-  function handleSaveDraft() {
+  async function handleSaveDraft() {
     const draftKey = getDraftStorageKey(ver?.id, sourceName);
     if (!draftKey || typeof window === 'undefined') {
       showToast('Tidak ada berkas PDF aktif untuk disimpan.', 'error');
@@ -888,14 +1108,36 @@ export function PdfEditorView() {
       showToast('Belum ada perubahan untuk disimpan sebagai draf.', 'info');
       return;
     }
+    let savedAt = '';
     try {
-      const savedAt = new Date().toISOString();
+      savedAt = new Date().toISOString();
       window.localStorage.setItem(draftKey, JSON.stringify({ savedAt, pages: serialized }));
       setLastSavedAt(savedAt);
-      showToast('Draf edit disimpan di browser. Aman jika sesi timeout/refresh.', 'success');
     } catch {
       showToast('Gagal menyimpan draf di penyimpanan browser.', 'error');
+      return;
     }
+
+    if (ver?.id && canApplyToVersion && !isScanned) {
+      setBusyAction('draft');
+      try {
+        const effectiveItems = await buildEffectiveRegulationItems(pages);
+        const res = await api(versionPath(ver.id, '/regulations/sync'), 'POST', {
+          items: effectiveItems,
+          sumber: 'AUTO_PDF',
+          replaceAuto: true,
+          recheckManual: false,
+        });
+        if (res?.state) setSnapshot(res.state);
+        showToast('Draf edit disimpan & status dasar hukum diperbarui.', 'success');
+      } catch {
+        showToast('Draf lokal disimpan, tetapi gagal memperbarui status dasar hukum di server.', 'error');
+      } finally {
+        setBusyAction('');
+      }
+      return;
+    }
+    showToast('Draf edit disimpan di browser. Aman jika sesi timeout/refresh.', 'success');
   }
 
   async function handleDownloadPdf() {
@@ -997,26 +1239,109 @@ export function PdfEditorView() {
 
   const revokedRegCount = detectedRegs.filter((r) => isRevokedStatus(r.status)).length;
 
-  const detectedRegsByKey = useMemo(
-    () => new Map(detectedRegs.map((r) => [r.key, r])),
-    [detectedRegs]
-  );
+  const detectedRegsByKey = useMemo(() => {
+    const map = new Map(detectedRegs.map((r) => [r.key, r]));
+    for (const [k, v] of Object.entries(liveRegsByKey)) {
+      if (v) map.set(k, v);
+    }
+    return map;
+  }, [detectedRegs, liveRegsByKey]);
+
+  useEffect(() => {
+    if (liveCheckTimerRef.current) {
+      clearTimeout(liveCheckTimerRef.current);
+      liveCheckTimerRef.current = null;
+    }
+    if (editorRegs.loading || !pages.length) return undefined;
+
+    const citationsByKey = new Map();
+    for (const pg of pages) {
+      for (const b of pg.blocks || []) {
+        if (b.type !== 'list' && !b.modified) continue;
+        const text = b.type === 'list'
+          ? (b.items || []).map((it) => stripHtmlToText(it.html)).join('\n')
+          : stripHtmlToText(b.html);
+        if (!text) continue;
+        for (const c of extractRegulationsFromText(text)) {
+          if (!citationsByKey.has(c.key)) citationsByKey.set(c.key, c);
+        }
+      }
+    }
+
+    const missing = [];
+    for (const [key, c] of citationsByKey.entries()) {
+      if (!detectedRegsByKey.has(key) && !requestedKeysRef.current.has(key)) {
+        missing.push(c);
+      }
+    }
+    if (!missing.length) return undefined;
+
+    const batch = missing.slice(0, 20);
+    liveCheckTimerRef.current = setTimeout(async () => {
+      const batchKeys = batch.map((c) => c.key);
+      for (const k of batchKeys) requestedKeysRef.current.add(k);
+      setCheckingKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of batchKeys) next.add(k);
+        return next;
+      });
+      try {
+        const res = await api('regulations/check-preview', 'POST', { items: batch, force: false });
+        const checkedItems = Array.isArray(res?.items) ? res.items : [];
+        if (checkedItems.length) {
+          setLiveRegsByKey((prev) => {
+            const next = { ...prev };
+            for (const it of checkedItems) {
+              if (it?.key) next[it.key] = it;
+            }
+            return next;
+          });
+        }
+      } catch {
+        // biarkan fallback status berjalan
+      } finally {
+        setCheckingKeys((prev) => {
+          const next = new Set(prev);
+          for (const k of batchKeys) next.delete(k);
+          return next;
+        });
+      }
+    }, 900);
+
+    return () => {
+      if (liveCheckTimerRef.current) {
+        clearTimeout(liveCheckTimerRef.current);
+        liveCheckTimerRef.current = null;
+      }
+    };
+  }, [pages, detectedRegsByKey, editorRegs.loading]);
 
   function getItemRegulations(html) {
-    const plain = String(html || '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const plain = stripHtmlToText(html);
     if (!plain) return [];
     return extractRegulationsFromText(plain).map((c) => {
       const matched = detectedRegsByKey.get(c.key);
       if (matched) return matched;
+      const isPending = editorRegs.loading || checkingKeys.has(c.key) || !requestedKeysRef.current.has(c.key);
       return {
         ...c,
-        status: editorRegs.loading ? 'BELUM_DICEK' : 'PERLU_CEK_MANUAL',
+        status: isPending ? 'BELUM_DICEK' : 'PERLU_CEK_MANUAL',
+        _checking: isPending,
       };
     });
+  }
+
+  async function handleRecheckStatus() {
+    if (!originalBytesRef.current || editorRegs.loading || busyAction) return;
+    requestedKeysRef.current = new Set();
+    const effectiveItems = await buildEffectiveRegulationItems(pages);
+    await scanPdfRegulations(originalBytesRef.current, ver?.id, {
+      recheckManual: true,
+      effectiveItems,
+    });
+    if (ver?.id) {
+      setLiveRegsByKey({});
+    }
   }
 
   return (
@@ -1291,7 +1616,7 @@ export function PdfEditorView() {
                       className="btn btn-ghost btn-compact"
                       title="Cek ulang status dasar hukum ke JDIH BPK & Kemenkes"
                       disabled={editorRegs.loading || Boolean(busyAction)}
-                      onClick={() => scanPdfRegulations(originalBytesRef.current, ver?.id, { recheckManual: true })}
+                      onClick={handleRecheckStatus}
                     >
                       <Icon name="search" size={14} />
                       <span>{editorRegs.loading ? 'Mengecek…' : 'Cek Status'}</span>
@@ -1479,13 +1804,41 @@ export function PdfEditorView() {
                                     <div className="pdf-item-reg-row">
                                       {itemRegs.map((reg) => {
                                         const badge = getRegulationStatusBadge(reg.status);
+                                        const replacement = itemRegs.length === 1 ? getReplacementCandidate(reg) : null;
+                                        const dupIdx = replacement ? findDuplicateRegIndex(block.items, idx, replacement.key) : -1;
                                         return (
                                           <span key={reg.id || reg.key} className="regulation-badges">
                                             <span className={`status-pill status-${badge.tone}`}>
-                                              {reg.status === 'BELUM_DICEK' && editorRegs.loading ? 'Memeriksa…' : badge.label}
+                                              {reg.status === 'BELUM_DICEK' && (editorRegs.loading || reg._checking || checkingKeys.has(reg.key)) ? 'Memeriksa…' : badge.label}
                                             </span>
                                             {reg.replaced_by ? (
                                               <span>→ {reg.replaced_by}</span>
+                                            ) : null}
+                                            {replacement ? (
+                                              dupIdx !== -1 && block.items.length > 1 ? (
+                                                <button
+                                                  type="button"
+                                                  className="btn btn-secondary btn-compact"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    removeListItem(block.id, item.id);
+                                                    showToast('Poin duplikat dihapus dan nomor urut disesuaikan.', 'success');
+                                                  }}
+                                                >
+                                                  Sudah ada di {formatListMarker(dupIdx, block.listStyle || 'decimal')} · Hapus
+                                                </button>
+                                              ) : dupIdx === -1 ? (
+                                                <button
+                                                  type="button"
+                                                  className="btn btn-secondary btn-compact"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleAutoReplaceListItem(block.id, item.id, item.html, replacement);
+                                                  }}
+                                                >
+                                                  Ganti Otomatis
+                                                </button>
+                                              ) : null
                                             ) : null}
                                             {reg.source_url ? (
                                               <a href={reg.source_url} target="_blank" rel="noopener noreferrer">
@@ -1541,13 +1894,54 @@ export function PdfEditorView() {
                           </button>
                         </div>
                       ) : (
-                        <RichEditable
-                          html={block.html}
-                          onFocusBlock={() => setSelectedBlockId(block.id)}
-                          onBlurBlock={() => { if (block.modified) touchBlockOrder(block.id); }}
-                          onChange={(val) => updateLineHtml(block.id, val)}
-                          className={`align-${block.align || 'left'}`}
-                        />
+                        <>
+                          <RichEditable
+                            html={block.html}
+                            onFocusBlock={() => setSelectedBlockId(block.id)}
+                            onBlurBlock={() => { if (block.modified) touchBlockOrder(block.id); }}
+                            onChange={(val) => updateLineHtml(block.id, val)}
+                            className={`align-${block.align || 'left'}`}
+                          />
+                          {(() => {
+                            const lineRegs = getItemRegulations(block.html);
+                            if (!lineRegs.length) return null;
+                            return (
+                              <div className="pdf-item-reg-row" style={{ marginTop: '6px' }}>
+                                {lineRegs.map((reg) => {
+                                  const badge = getRegulationStatusBadge(reg.status);
+                                  const replacement = lineRegs.length === 1 ? getReplacementCandidate(reg) : null;
+                                  return (
+                                    <span key={reg.id || reg.key} className="regulation-badges">
+                                      <span className={`status-pill status-${badge.tone}`}>
+                                        {reg.status === 'BELUM_DICEK' && (editorRegs.loading || reg._checking || checkingKeys.has(reg.key)) ? 'Memeriksa…' : badge.label}
+                                      </span>
+                                      {reg.replaced_by ? (
+                                        <span>→ {reg.replaced_by}</span>
+                                      ) : null}
+                                      {replacement ? (
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary btn-compact"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleAutoReplaceLineBlock(block.id, block.html, replacement);
+                                          }}
+                                        >
+                                          Ganti Otomatis
+                                        </button>
+                                      ) : null}
+                                      {reg.source_url ? (
+                                        <a href={reg.source_url} target="_blank" rel="noopener noreferrer">
+                                          {reg.source_url.includes('kemkes.go.id') ? 'Cek Kemenkes' : 'Cek BPK'}
+                                        </a>
+                                      ) : null}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+                        </>
                       )}
                     </div>
                   ))
@@ -1576,7 +1970,7 @@ export function PdfEditorView() {
             onClick={handleSaveDraft}
           >
             <Icon name="doc" size={16} />
-            <span>Simpan Draf</span>
+            <span>{busyAction === 'draft' ? 'Menyimpan Draf…' : 'Simpan Draf'}</span>
           </button>
           <button
             type="button"

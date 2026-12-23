@@ -46,6 +46,7 @@ export function VerificationDetailView({ versionId }) {
   const [draftNotes, setDraftNotes] = useState({ key: '', notes: [] });
   const [issuedNomor, setIssuedNomor] = useState(ver?.nomor || '');
   const [nomorErr, setNomorErr] = useState('');
+  const [localPdfDraft, setLocalPdfDraft] = useState({ count: 0, savedAt: '' });
   const draftAnnotations = draftNotes.key === noteStorageKey ? draftNotes.notes : [];
 
   useEffect(() => {
@@ -58,6 +59,25 @@ export function VerificationDetailView({ versionId }) {
     setIssuedNomor(ver?.nomor || '');
     setNomorErr('');
   }, [ver?.id, ver?.nomor]);
+
+  useEffect(() => {
+    if (!ver?.id || !canDecide || typeof window === 'undefined') {
+      setLocalPdfDraft({ count: 0, savedAt: '' });
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`jdih_pdf_draft_${ver.id}`);
+      if (!raw) {
+        setLocalPdfDraft({ count: 0, savedAt: '' });
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      const count = (parsed?.pages || []).reduce((sum, pg) => sum + ((pg?.blocks || []).length), 0);
+      setLocalPdfDraft({ count, savedAt: parsed?.savedAt || '' });
+    } catch {
+      setLocalPdfDraft({ count: 0, savedAt: '' });
+    }
+  }, [ver?.id, canDecide]);
 
   useEffect(() => {
     if (!noteStorageKey) return;
@@ -225,6 +245,19 @@ export function VerificationDetailView({ versionId }) {
       </div>
 
       <RegulationWarningBanner state={state} versionId={ver.id} />
+
+      {canDecide && localPdfDraft.count > 0 ? (
+        <div className="notice-banner info" role="status">
+          <div>
+            <strong>Perubahan sementara tersimpan</strong>
+            <p style={{ margin: '4px 0 0' }}>
+              Peringatan dasar hukum sudah menyesuaikan perbaikan terakhir Anda. Tampilan file PDF akan ikut berubah setelah dokumen disetujui dan diterbitkan melalui menu Edit PDF.
+              {' · '}
+              <Link href={`/edit-pdf?versionId=${ver.id}`}>Lanjutkan Edit PDF</Link>
+            </p>
+          </div>
+        </div>
+      ) : null}
 
       <div className="workbench-grid">
         <div>
