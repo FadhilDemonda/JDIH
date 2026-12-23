@@ -2,8 +2,10 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { checkFile, fileStream, loadSeed, loadState, saveChunk, saveState, serialize } from './store.mjs';
 import { backupSpreadsheet, beginCloudUpload, cloudEnabled, ensureUnitFolder, removeEmptyUnitFolder, renameUnitFolder, syncDocumentDriveFolders, trashCloudFile } from './google-store.mjs';
+import { checkRegulationOnBpk } from './bpk-checker.mjs';
 import { renderDocumentPdf } from './pdf.mjs';
 import { getDefaultVerifierUnitIds, getDefaultVerifierUserIds, isSpoCategoryLike, mapJabatanToRole, mergeUnitHome, parseUnitImportCsv, resolveImportUnits, resolveUnitHomeIds } from '../lib/format.js';
+import { REGULATION_STATUSES, REGULATION_TYPES, buildRegulationKey, extractRegulationsFromSections, formatRegulationLabel, isRevokedStatus, normalizeRegulationNomor } from '../lib/regulations.js';
 
 const MINUTE = 60_000;
 const MAX_FILE = 20 * 1024 * 1024;
@@ -217,7 +219,7 @@ async function initialize() {
   const data = {
     units: seed.UNITS.map(({ drive_folder_id, ...unit }) => unit),
     categories: sortCategories(seed.CATEGORIES.map((category, idx) => normalizeCategory(category, idx))), users: [], userUnits: [], documents: [], versions: [],
-    reviewLogs: [], documentLogs: [], notifications: [], sessions: {}, attempts: {},
+    reviewLogs: [], documentLogs: [], notifications: [], externalRegulations: [], documentRegulations: [], sessions: {}, attempts: {},
     uploads: [], operations: {},
   };
   if (demo) {
@@ -388,7 +390,8 @@ function safeVersion(version) {
 
 function snapshot(data, user) {
   const base = { currentUserId: user.id, today: today(), users: [safeUser(user)], units: [], categories: [],
-    userUnits: [], documents: [], versions: [], reviewLogs: [], documentLogs: [], notifications: [] };
+    userUnits: [], documents: [], versions: [], reviewLogs: [], documentLogs: [], notifications: [],
+    externalRegulations: [], documentRegulations: [] };
   if (user.must_change_password) return base;
   const documentById = new Map(data.documents.map((doc) => [doc.id, doc]));
   const versions = data.versions.filter((version) => {
@@ -397,6 +400,11 @@ function snapshot(data, user) {
   });
   const versionIds = new Set(versions.map((v) => v.id));
   const documentIds = new Set(versions.map((v) => v.document_id));
+  const docRegLinks = (data.documentRegulations || []).filter((link) => versionIds.has(link.version_id));
+  const referencedRegIds = new Set(docRegLinks.map((link) => link.regulation_id));
+  const externalRegulations = user.is_super_admin
+    ? (data.externalRegulations || [])
+    : (data.externalRegulations || []).filter((reg) => referencedRegIds.has(reg.id));
   const reviewLogs = data.reviewLogs.filter((log) => {
     if (!versionIds.has(log.version_id)) return false;
     const version = versions.find((v) => v.id === log.version_id);
@@ -428,6 +436,8 @@ function snapshot(data, user) {
     versions: versions.map(safeVersion),
     reviewLogs,
     notifications: data.notifications.filter((n) => n.user_id === user.id && n.is_relevant),
+    externalRegulations,
+    documentRegulations: docRegLinks,
   };
 }
 
@@ -435,6 +445,9 @@ function publicSnapshot(data) {
   const activeDocs = data.documents.filter((doc) => doc.status_aktif === 'AKTIF' && approvedVersions(data, doc).length > 0);
   const activeDocIds = new Set(activeDocs.map((doc) => doc.id));
   const versions = data.versions.filter((v) => v.status === APPROVED && activeDocIds.has(v.document_id));
+  const versionIds = new Set(versions.map((v) => v.id));
+  const docRegLinks = (data.documentRegulations || []).filter((link) => versionIds.has(link.version_id));
+  const referencedRegIds = new Set(docRegLinks.map((link) => link.regulation_id));
   const references = new Set(versions.flatMap((v) => [v.created_by, v.approved_by]).filter(Boolean));
   return {
     currentUserId: null,
@@ -448,6 +461,8 @@ function publicSnapshot(data) {
     reviewLogs: [],
     documentLogs: [],
     notifications: [],
+    externalRegulations: (data.externalRegulations || []).filter((reg) => referencedRegIds.has(reg.id)),
+    documentRegulations: docRegLinks,
   };
 }
 
@@ -475,6 +490,7 @@ function authorizeReplay(data, user, route, parts, input) {
     const version = find(data.versions, id, 'Versi');
     const doc = find(data.documents, version.document_id, 'Dokumen');
     if (action === 'review') allowed(canDecideReview(data, user, version, doc) && (user.is_super_admin || version.created_by !== user.id));
+    else if (action === 'regulations') allowed(canAuthor(data, user, doc.unit_id) || isDocumentVerifier(data, user, doc) || user.is_super_admin);
     else if (action === 'files' && version.status === PENDING && isDocumentDecider(data, user, doc) && (user.is_super_admin || version.created_by !== user.id)) allowed(true);
     else allowed(canAuthor(data, user, doc.unit_id));
   }
@@ -587,6 +603,179 @@ function closeNotices(data, id) {
   }
 }
 
+function upsertRegulation(data, { jenis, nomor, tahun }) {
+  const code = String(jenis || '').trim().toUpperCase();
+  invalid(Boolean(REGULATION_TYPES[code]), 'Jenis peraturan tidak valid.');
+  const normNomor = normalizeRegulationNomor(nomor);
+  const tahunStr = String(tahun || '').trim();
+  invalid(Boolean(normNomor) && normNomor.length <= 80, 'Nomor peraturan tidak valid.');
+  invalid(/^\d{4}$/.test(tahunStr) && Number(tahunStr) >= 1945 && Number(tahunStr) <= 2100, 'Tahun peraturan tidak valid.');
+  const key = buildRegulationKey(code, normNomor, tahunStr);
+  let reg = data.externalRegulations.find((r) => r.key === key);
+  if (!reg) {
+    reg = {
+      id: nextId(data.externalRegulations, 'reg'),
+      key,
+      jenis: code,
+      nomor: normNomor,
+      tahun: tahunStr,
+      judul: '',
+      status: 'BELUM_DICEK',
+      replaced_by: '',
+      source_url: '',
+      checked_at: '',
+      is_manual_override: false,
+      manual_note: '',
+      notified_status: '',
+    };
+    data.externalRegulations.push(reg);
+  }
+  return reg;
+}
+
+function syncVersionRegulations(data, versionId, items = [], { sumber = 'AUTO_TEMPLATE', replaceSumber = false } = {}) {
+  data.externalRegulations ||= [];
+  data.documentRegulations ||= [];
+  if (replaceSumber === 'ALL_AUTO') {
+    data.documentRegulations = data.documentRegulations.filter(
+      (link) => !(link.version_id === versionId && link.sumber !== 'MANUAL')
+    );
+  } else if (replaceSumber) {
+    data.documentRegulations = data.documentRegulations.filter(
+      (link) => !(link.version_id === versionId && link.sumber === sumber)
+    );
+  }
+
+  const uncheckedIds = [];
+  for (const item of (Array.isArray(items) ? items : []).slice(0, 40)) {
+    const code = String(item?.jenis || '').trim().toUpperCase();
+    const normNomor = normalizeRegulationNomor(item?.nomor);
+    const tahunStr = String(item?.tahun || '').trim();
+    if (!REGULATION_TYPES[code] || !normNomor || !/^\d{4}$/.test(tahunStr)) continue;
+
+    const reg = upsertRegulation(data, { jenis: code, nomor: normNomor, tahun: tahunStr });
+    const exists = data.documentRegulations.some(
+      (link) => link.version_id === versionId && link.regulation_id === reg.id
+    );
+    if (!exists) {
+      data.documentRegulations.push({
+        id: nextId(data.documentRegulations, 'dreg'),
+        version_id: versionId,
+        regulation_id: reg.id,
+        kutipan: String(item?.kutipan || '').trim().slice(0, 180),
+        sumber,
+        created_at: clock(),
+      });
+    }
+    if (reg.status === 'BELUM_DICEK' && !reg.is_manual_override && !uncheckedIds.includes(reg.id)) {
+      uncheckedIds.push(reg.id);
+    }
+  }
+  return uncheckedIds;
+}
+
+function notifyRegulationStatusChange(data, reg) {
+  if (!reg) return;
+  if (reg.status === 'BERLAKU') {
+    reg.notified_status = '';
+    for (const note of data.notifications) {
+      if (note.target_id === reg.id && (note.jenis === 'REGULASI_DICABUT' || note.jenis === 'REGULASI_DIUBAH')) {
+        note.is_relevant = false;
+      }
+    }
+    return;
+  }
+  if (!['DICABUT', 'TIDAK_BERLAKU', 'DIUBAH'].includes(reg.status)) return;
+  if (reg.notified_status === reg.status) return;
+
+  const affectedByRecipient = new Map();
+  const activeDocs = data.documents.filter((doc) => doc.status_aktif === 'AKTIF');
+
+  for (const doc of activeDocs) {
+    const primary = currentVersion(approvedVersions(data, doc));
+    if (!primary) continue;
+    const isLinked = (data.documentRegulations || []).some(
+      (link) => link.version_id === primary.id && link.regulation_id === reg.id
+    );
+    if (!isLinked) continue;
+
+    let recipients = data.userUnits
+      .filter(
+        (entry) =>
+          entry.is_active
+          && entry.unit_id === doc.unit_id
+          && ['KOORDINATOR', 'MANAJER'].includes(entry.peran)
+          && data.users.some((u) => u.id === entry.user_id && u.is_active)
+      )
+      .map((entry) => entry.user_id);
+
+    if (!recipients.length) {
+      recipients = data.users.filter((u) => u.is_active && u.is_super_admin).map((u) => u.id);
+    }
+
+    for (const userId of new Set(recipients)) {
+      if (!affectedByRecipient.has(userId)) affectedByRecipient.set(userId, new Map());
+      affectedByRecipient.get(userId).set(doc.id, { docId: doc.id, judul: primary.judul || doc.id });
+    }
+  }
+
+  if (affectedByRecipient.size === 0) return;
+
+  const type = isRevokedStatus(reg.status) ? 'REGULASI_DICABUT' : 'REGULASI_DIUBAH';
+  const label = formatRegulationLabel(reg);
+  const statusText = isRevokedStatus(reg.status) ? 'sudah tidak berlaku/dicabut' : 'mengalami perubahan';
+  const replacedInfo = reg.replaced_by ? ` (${reg.replaced_by})` : '';
+
+  for (const [userId, docsMap] of affectedByRecipient.entries()) {
+    const docs = Array.from(docsMap.values());
+    const docSummary =
+      docs.length === 1
+        ? docs[0].judul
+        : `${docs.length} dokumen aktif (${docs.slice(0, 2).map((d) => d.judul).join(', ')}${docs.length > 2 ? ', ...' : ''})`;
+    const url = docs.length === 1 ? `#/dokumen/${docs[0].docId}` : '#/dokumen';
+    notify(data, userId, type, reg.id, url, `${label} ${statusText}${replacedInfo}. Terdampak: ${docSummary}.`);
+  }
+
+  reg.notified_status = reg.status;
+}
+
+function applyBpkCheckResults(data, results) {
+  let checked = 0;
+  let changed = 0;
+  for (const { id, res } of results) {
+    const reg = (data.externalRegulations || []).find((r) => r.id === id);
+    if (!reg || reg.is_manual_override || !res?.ok) continue;
+    checked += 1;
+    const prevStatus = reg.status;
+    reg.checked_at = clock();
+    if (res.matched) {
+      reg.status = res.status;
+      if (res.judul) reg.judul = res.judul;
+      reg.replaced_by = res.replaced_by || '';
+      reg.source_url = res.source_url || '';
+    } else if (reg.status === 'BELUM_DICEK') {
+      reg.status = 'PERLU_CEK_MANUAL';
+    }
+    if (reg.status !== prevStatus) {
+      changed += 1;
+      notifyRegulationStatusChange(data, reg);
+    }
+  }
+  return { checked, changed };
+}
+
+async function runBpkChecksOutsideLock(candidates) {
+  const results = [];
+  for (let i = 0; i < candidates.length; i += 5) {
+    const batch = candidates.slice(i, i + 5);
+    const settled = await Promise.all(
+      batch.map(async (reg) => ({ id: reg.id, res: await checkRegulationOnBpk(reg) }))
+    );
+    results.push(...settled);
+  }
+  return results;
+}
+
 function approvedVersions(data, doc) {
   return data.versions.filter((v) => v.document_id === doc.id && v.status === APPROVED)
     .sort((a, b) => b.tgl_berlaku.localeCompare(a.tgl_berlaku) || b.approved_at.localeCompare(a.approved_at));
@@ -658,6 +847,80 @@ async function importUnits(list, { csv, cursor = 0 }) {
 async function admin(data, user, method, parts, input) {
   allowed(user.is_super_admin);
   const [collection, id] = parts;
+  if (collection === 'regulations') {
+    if (method === 'GET') return { items: data.externalRegulations };
+    if (method === 'POST' && id === 'check') {
+      const force = input.force === true;
+      let candidates = [];
+      if (input.id) {
+        const reg = find(data.externalRegulations, input.id, 'Regulasi');
+        if (force) {
+          reg.is_manual_override = false;
+          reg.manual_note = '';
+        }
+        candidates = reg.is_manual_override ? [] : [{ ...reg }];
+      } else {
+        const limit = Math.min(20, Math.max(1, Number(input.limit) || 12));
+        candidates = data.externalRegulations
+          .filter((r) => !r.is_manual_override)
+          .sort((a, b) => (a.checked_at || '').localeCompare(b.checked_at || ''))
+          .slice(0, limit)
+          .map((r) => ({ ...r }));
+      }
+      return {
+        __bpkCandidates: candidates,
+        __buildResult: ({ checked, changed }) => ({ checked, changed }),
+      };
+    }
+    if (method === 'POST' && !id) {
+      const jenis = String(input.jenis || '').trim().toUpperCase();
+      const nomor = textField(input.nomor, 'Nomor peraturan', 80);
+      const tahun = String(input.tahun || '').trim();
+      const reg = upsertRegulation(data, { jenis, nomor, tahun });
+      if (typeof input.judul === 'string' && input.judul.trim()) reg.judul = input.judul.trim().slice(0, 300);
+      if (typeof input.manual_note === 'string') reg.manual_note = input.manual_note.trim().slice(0, 500);
+      if (input.status && REGULATION_STATUSES.includes(input.status) && input.status !== 'BELUM_DICEK') {
+        reg.status = input.status;
+        reg.is_manual_override = true;
+        reg.checked_at = clock();
+        if (typeof input.replaced_by === 'string') reg.replaced_by = input.replaced_by.trim().slice(0, 240);
+        if (typeof input.source_url === 'string') reg.source_url = input.source_url.trim().slice(0, 300);
+        notifyRegulationStatusChange(data, reg);
+        return { id: reg.id };
+      }
+      const candidates = !reg.is_manual_override && input.check !== false ? [{ ...reg }] : [];
+      return {
+        __bpkCandidates: candidates,
+        __buildResult: () => ({ id: reg.id }),
+      };
+    }
+    if (method === 'PATCH' && id) {
+      const reg = find(data.externalRegulations, id, 'Regulasi');
+      if ('status' in input) {
+        invalid(REGULATION_STATUSES.includes(input.status), 'Status regulasi tidak valid.');
+        reg.status = input.status;
+      }
+      if ('judul' in input) reg.judul = textField(input.judul, 'Judul regulasi', 300, false);
+      if ('replaced_by' in input) reg.replaced_by = textField(input.replaced_by, 'Pengganti', 240, false);
+      if ('source_url' in input) reg.source_url = textField(input.source_url, 'Tautan sumber', 300, false);
+      if ('manual_note' in input) reg.manual_note = textField(input.manual_note, 'Catatan', 500, false);
+      if (typeof input.is_manual_override === 'boolean') {
+        reg.is_manual_override = input.is_manual_override;
+      } else {
+        reg.is_manual_override = true;
+      }
+      reg.checked_at = clock();
+      notifyRegulationStatusChange(data, reg);
+      return { id: reg.id };
+    }
+    if (method === 'DELETE' && id) {
+      find(data.externalRegulations, id, 'Regulasi');
+      data.externalRegulations = data.externalRegulations.filter((r) => r.id !== id);
+      data.documentRegulations = data.documentRegulations.filter((l) => l.regulation_id !== id);
+      return {};
+    }
+    throw new ApiError(404, 'Rute tidak ditemukan.');
+  }
   const list = { units: data.units, users: data.users, assignments: data.userUnits, categories: data.categories }[collection];
   requireThat(Array.isArray(list), 404, 'Rute tidak ditemukan.');
   if (method === 'GET') return { items: collection === 'users' ? list.map(safeUser) : list };
@@ -1259,7 +1522,12 @@ async function versionFiles(data, user, version, doc, method, id, input, request
     const file = (attached || canReadReviewedPdf) &&
       data.uploads.find((entry) => entry.id === selected && entry.versionId === version.id && entry.ready);
     requireThat(file, 404, id === 'scan' ? 'Berkas PDF hasil scan belum tersedia.' : 'Berkas tidak ditemukan.');
-    return new Response(await fileStream(file), { headers: fileHeaders(file.mime, file.nama, download, file.size) });
+    const isImmutableId = id !== 'pdf' && id !== 'scan';
+    const etag = isImmutableId ? `"${file.id}"` : null;
+    if (etag && request.headers.get('if-none-match') === etag) {
+      return new Response(null, { status: 304, headers: { ...headers, 'Cache-Control': 'private, no-cache', ETag: etag } });
+    }
+    return { __streamFile: file, download, etag };
   }
 
   const isPendingVerifierEdit = Boolean(
@@ -1346,6 +1614,67 @@ async function versions(data, user, method, parts, input, request, url) {
   const [id, action, fileId] = parts;
   const { version, doc } = lookupVersion(data, user, id);
   if (action === 'files') return versionFiles(data, user, version, doc, method, fileId, input, request, url);
+  if (action === 'regulations') {
+    const canManageRegs = canAuthor(data, user, doc.unit_id) || isDocumentVerifier(data, user, doc) || user.is_super_admin;
+    allowed(canManageRegs);
+    if (method === 'POST' && fileId === 'sync') {
+      const sumber = ['AUTO_PDF', 'AUTO_TEMPLATE'].includes(input.sumber) ? input.sumber : 'AUTO_PDF';
+      const replaceSumber = input.replaceAuto ? 'ALL_AUTO' : false;
+      const recheckManual = input.recheckManual === true;
+      const items = Array.isArray(input.items) ? input.items : [];
+      const uncheckedIds = syncVersionRegulations(data, version.id, items, { sumber, replaceSumber });
+      const candidateIds = new Set(uncheckedIds);
+      if (recheckManual) {
+        for (const link of data.documentRegulations) {
+          if (link.version_id !== version.id) continue;
+          const reg = data.externalRegulations.find((r) => r.id === link.regulation_id);
+          if (reg && !reg.is_manual_override && (reg.status === 'BELUM_DICEK' || reg.status === 'PERLU_CEK_MANUAL')) {
+            candidateIds.add(reg.id);
+          }
+        }
+      }
+      const candidates = Array.from(candidateIds).slice(0, 20)
+        .map((regId) => data.externalRegulations.find((r) => r.id === regId))
+        .filter((r) => r && !r.is_manual_override)
+        .map((r) => ({ ...r }));
+      return {
+        __bpkCandidates: candidates,
+        __buildResult: () => ({ synced: items.length }),
+      };
+    }
+    if (method === 'POST' && !fileId) {
+      const jenis = String(input.jenis || '').trim().toUpperCase();
+      const nomor = textField(input.nomor, 'Nomor peraturan', 80);
+      const tahun = String(input.tahun || '').trim();
+      const kutipan = typeof input.kutipan === 'string' ? input.kutipan.trim().slice(0, 180) : '';
+      const reg = upsertRegulation(data, { jenis, nomor, tahun });
+      const exists = data.documentRegulations.some(
+        (link) => link.version_id === version.id && link.regulation_id === reg.id
+      );
+      if (!exists) {
+        data.documentRegulations.push({
+          id: nextId(data.documentRegulations, 'dreg'),
+          version_id: version.id,
+          regulation_id: reg.id,
+          kutipan,
+          sumber: 'MANUAL',
+          created_at: clock(),
+        });
+      }
+      const candidates = reg.status === 'BELUM_DICEK' && !reg.is_manual_override ? [{ ...reg }] : [];
+      return {
+        __bpkCandidates: candidates,
+        __buildResult: () => ({ regulationId: reg.id }),
+      };
+    }
+    if (method === 'DELETE' && fileId) {
+      const link = find(data.documentRegulations, fileId, 'Referensi regulasi');
+      allowed(link.version_id === version.id);
+      data.documentRegulations = data.documentRegulations.filter((l) => l.id !== fileId);
+      return {};
+    }
+    throw new ApiError(404, 'Rute tidak ditemukan.');
+  }
   if (method === 'GET' && !action) return safeVersion(version);
 
   if (method === 'POST' && action === 'review') {
@@ -1380,6 +1709,12 @@ async function versions(data, user, method, parts, input, request, url) {
     version.status = approved ? APPROVED : 'DIKEMBALIKAN';
     if (approved) Object.assign(version, { approved_at: clock(), approved_by: user.id, return_note: '' });
     else version.return_note = note;
+    if (approved && version.metode === 'TEMPLATE') {
+      syncVersionRegulations(data, version.id, extractRegulationsFromSections(version.sections), {
+        sumber: 'AUTO_TEMPLATE',
+        replaceSumber: 'AUTO_TEMPLATE',
+      });
+    }
     reviewLog(data, version, user, input.aksi, note, annotations);
     closeNotices(data, version.id);
     if (approved && cloudEnabled) await syncDocumentDriveFolders(doc, version, data);
@@ -1410,6 +1745,12 @@ async function versions(data, user, method, parts, input, request, url) {
   }
   if (method === 'PATCH' && !action) {
     updateDraft(version, input);
+    if (version.metode === 'TEMPLATE') {
+      syncVersionRegulations(data, version.id, extractRegulationsFromSections(version.sections), {
+        sumber: 'AUTO_TEMPLATE',
+        replaceSumber: 'AUTO_TEMPLATE',
+      });
+    }
     if (cloudEnabled) await syncDocumentDriveFolders(doc, version, data);
     return { version: safeVersion(version), numberConflict: Boolean(version.nomor && checkNumber(data, version)) };
   }
@@ -1430,12 +1771,29 @@ async function versions(data, user, method, parts, input, request, url) {
     version.status = PENDING;
     version.submitted_at = clock();
     version.return_note = '';
+    let uncheckedIds = [];
+    if (version.metode === 'TEMPLATE') {
+      uncheckedIds = syncVersionRegulations(data, version.id, extractRegulationsFromSections(version.sections), {
+        sumber: 'AUTO_TEMPLATE',
+        replaceSumber: 'AUTO_TEMPLATE',
+      });
+    }
     reviewLog(data, version, user, 'AJUKAN');
     if (cloudEnabled) await syncDocumentDriveFolders(doc, version, data);
     const reviewerIds = new Set(reviewers.map((entry) => entry.user_id));
     if (user.is_super_admin && reviewerIds.size === 0) reviewerIds.add(user.id);
     for (const reviewerId of reviewerIds) notify(data, reviewerId, 'PENGAJUAN', version.id,
       '#/verifikasi/' + version.id, 'Pengajuan: ' + version.judul + ' oleh ' + user.nama + '.');
+    if (uncheckedIds.length > 0) {
+      const candidates = uncheckedIds.slice(0, 4)
+        .map((regId) => data.externalRegulations.find((r) => r.id === regId))
+        .filter((r) => r && !r.is_manual_override)
+        .map((r) => ({ ...r }));
+      return {
+        __bpkCandidates: candidates,
+        __buildResult: () => ({}),
+      };
+    }
     return {};
   }
   throw new ApiError(404, 'Rute tidak ditemukan.');
@@ -1532,6 +1890,48 @@ async function dispatch(data, user, method, route, parts, input, request, url) {
     return { items: view.versions.filter((v) => v.submitted_at && canReview(data, user, v,
       data.documents.find((doc) => doc.id === v.document_id))) };
   }
+  if (route === 'regulations' && parts[0] === 'check-preview' && method === 'POST') {
+    allowed(
+      user.is_super_admin
+      || hasRole(data, user, 'KOORDINATOR')
+      || hasRole(data, user, 'MANAJER')
+      || isAnyVerifier(data, user)
+    );
+    const rawItems = Array.isArray(input.items) ? input.items.slice(0, 20) : [];
+    const normalizedItems = [];
+    const seen = new Set();
+    for (const item of rawItems) {
+      const code = String(item?.jenis || '').trim().toUpperCase();
+      const normNomor = normalizeRegulationNomor(item?.nomor);
+      const tahunStr = String(item?.tahun || '').trim();
+      const key = buildRegulationKey(code, normNomor, tahunStr);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      normalizedItems.push({
+        key,
+        jenis: code,
+        nomor: normNomor,
+        tahun: tahunStr,
+        kutipan: String(item?.kutipan || '').trim().slice(0, 180),
+      });
+    }
+    const force = input.force === true;
+    const cachedByKey = {};
+    const toFetch = [];
+    for (const item of normalizedItems) {
+      const existing = (data.externalRegulations || []).find((r) => r.key === item.key);
+      const useCached = existing && (
+        existing.is_manual_override
+        || (existing.status !== 'BELUM_DICEK' && !(force && existing.status === 'PERLU_CEK_MANUAL'))
+      );
+      if (useCached) {
+        cachedByKey[item.key] = existing;
+      } else if (toFetch.length < 20) {
+        toFetch.push(item);
+      }
+    }
+    return { __previewCheck: { normalizedItems, cachedByKey, toFetch } };
+  }
   throw new ApiError(404, 'Rute tidak ditemukan.');
 }
 
@@ -1549,11 +1949,44 @@ export async function handleApi(request, [route, ...parts]) {
       await serialize(() => backupSpreadsheet(today()));
       return json({ ok: true });
     }
+    if (route === 'cron' && parts[0] === 'check-regulations' && read) {
+      const secret = process.env.CRON_SECRET;
+      requireThat(secret, 404, 'Rute tidak ditemukan.');
+      const hash = (value) => Buffer.from(tokenHash(value), 'hex');
+      requireThat(timingSafeEqual(hash(request.headers.get('authorization') || ''), hash('Bearer ' + secret)),
+        401, 'Akses ditolak.');
+      const staleCutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const candidates = await serialize(async () => {
+        const data = await loadState();
+        if (!data) return [];
+        data.externalRegulations ||= [];
+        return data.externalRegulations
+          .filter((r) => !r.is_manual_override && (!r.checked_at || r.checked_at < staleCutoff))
+          .sort((a, b) => (a.checked_at || '').localeCompare(b.checked_at || ''))
+          .slice(0, 12)
+          .map((r) => ({ ...r }));
+      });
+      if (!candidates.length) return json({ ok: true, checked: 0, changed: 0 });
+      const bpkResults = await runBpkChecksOutsideLock(candidates);
+      const summary = await serialize(async () => {
+        const data = await loadState();
+        if (!data) return { checked: 0, changed: 0 };
+        data.externalRegulations ||= [];
+        data.documentRegulations ||= [];
+        const resSummary = applyBpkCheckResults(data, bpkResults);
+        if (resSummary.checked > 0) await saveState(data);
+        return resSummary;
+      });
+      return json({ ok: true, ...summary });
+    }
     if (!read) allowed(isSameOrigin(request, url));
     const body = read ? null : await readBody(request, method === 'PUT' ? CHUNK : JSON_LIMIT);
     const input = read ? {} : method === 'PUT' ? body : parseJson(body);
-    return await serialize(async () => {
+    const wantState = !read && request.headers.get('x-jdih-state') === '1';
+    const serialized = await serialize(async () => {
       const data = await loadState() || await initialize();
+      data.externalRegulations ||= [];
+      data.documentRegulations ||= [];
       data.categories = sortCategories((data.categories || []).map((category, idx) => normalizeCategory(category, idx)));
       if (route === 'auth' && parts[0] === 'login' && method === 'POST') return login(request, data, input);
       const key = sessionKey(request);
@@ -1607,8 +2040,45 @@ export async function handleApi(request, [route, ...parts]) {
       }
 
       const result = await dispatch(data, user, method, route, parts, input, request, url);
-      if (result instanceof Response) return result;
-      const output = !read && request.headers.get('x-jdih-state') === '1' ? { ...result, state: snapshot(data, user) } : result;
+      if (result instanceof Response || result?.__streamFile) return result;
+      if (result?.__previewCheck) {
+        const refresh = session.expires - now() < 29 * MINUTE;
+        if (refresh) {
+          session.expires = now() + 30 * MINUTE;
+          data.authDirty = true;
+          await saveState(data);
+        }
+        const rawToken = request.headers.get('cookie')?.match(/(?:^|;\s*)jdih_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+        return {
+          __previewCheck: {
+            ...result.__previewCheck,
+            extraHeaders: refresh ? { 'Set-Cookie': cookie(request, rawToken) } : {},
+          },
+        };
+      }
+      if (result?.__bpkCandidates) {
+        const candidates = result.__bpkCandidates;
+        const buildResult = result.__buildResult || (() => ({}));
+        const refresh = session.expires - now() < 29 * MINUTE;
+        if (refresh) {
+          session.expires = now() + 30 * MINUTE;
+          data.authDirty = true;
+        }
+        await saveState(data);
+        const rawToken = request.headers.get('cookie')?.match(/(?:^|;\s*)jdih_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+        return {
+          __postLockBpkCheck: {
+            candidates,
+            buildResult,
+            userId: user.id,
+            operationId,
+            fingerprint,
+            actionLabel: method + ' ' + url.pathname,
+            extraHeaders: refresh ? { 'Set-Cookie': cookie(request, rawToken) } : {},
+          },
+        };
+      }
+      const output = wantState ? { ...result, state: snapshot(data, user) } : result;
       if (operationId) {
         for (const [id, entry] of Object.entries(data.operations)) if (entry.expires <= now()) delete data.operations[id];
         const { temporaryPassword, ...replay } = result;
@@ -1623,6 +2093,82 @@ export async function handleApi(request, [route, ...parts]) {
       const rawToken = request.headers.get('cookie')?.match(/(?:^|;\s*)jdih_session=([a-f0-9]{64})(?:;|$)/)?.[1];
       return json(output, 200, refresh ? { 'Set-Cookie': cookie(request, rawToken) } : {});
     });
+    if (serialized?.__previewCheck) {
+      const { normalizedItems, cachedByKey, toFetch, extraHeaders } = serialized.__previewCheck;
+      const fetchedByKey = {};
+      for (let i = 0; i < toFetch.length; i += 5) {
+        const batch = toFetch.slice(i, i + 5);
+        const settled = await Promise.all(
+          batch.map(async (item) => ({ key: item.key, res: await checkRegulationOnBpk(item) }))
+        );
+        for (const { key, res } of settled) {
+          if (res?.ok) fetchedByKey[key] = res;
+        }
+      }
+      const items = normalizedItems.map((item) => {
+        const cached = cachedByKey[item.key];
+        if (cached) {
+          return {
+            key: item.key,
+            jenis: item.jenis,
+            nomor: item.nomor,
+            tahun: item.tahun,
+            kutipan: item.kutipan,
+            status: cached.status,
+            judul: cached.judul || '',
+            replaced_by: cached.replaced_by || '',
+            source_url: cached.source_url || '',
+            checked_at: cached.checked_at || '',
+            is_manual_override: Boolean(cached.is_manual_override),
+          };
+        }
+        const fetched = fetchedByKey[item.key];
+        return {
+          key: item.key,
+          jenis: item.jenis,
+          nomor: item.nomor,
+          tahun: item.tahun,
+          kutipan: item.kutipan,
+          status: fetched?.matched ? fetched.status : 'PERLU_CEK_MANUAL',
+          judul: fetched?.judul || '',
+          replaced_by: fetched?.replaced_by || '',
+          source_url: fetched?.source_url || '',
+          checked_at: fetched ? clock() : '',
+          is_manual_override: false,
+        };
+      });
+      return json({ items }, 200, extraHeaders);
+    }
+    if (serialized?.__postLockBpkCheck) {
+      const { candidates, buildResult, userId, operationId, fingerprint, actionLabel, extraHeaders } = serialized.__postLockBpkCheck;
+      const bpkResults = candidates.length ? await runBpkChecksOutsideLock(candidates) : [];
+      const finalPayload = await serialize(async () => {
+        const data = await loadState();
+        if (!data) return buildResult({ checked: 0, changed: 0 });
+        data.externalRegulations ||= [];
+        data.documentRegulations ||= [];
+        const summary = bpkResults.length ? applyBpkCheckResults(data, bpkResults) : { checked: 0, changed: 0 };
+        const baseResult = buildResult(summary);
+        if (operationId) {
+          for (const [id, entry] of Object.entries(data.operations)) if (entry.expires <= now()) delete data.operations[id];
+          data.operations[operationId] = { user_id: userId, aksi: actionLabel, fingerprint, result: baseResult, expires: now() + 24 * 60 * MINUTE };
+        }
+        if (summary.checked > 0 || operationId) await saveState(data);
+        const currentUser = data.users.find((u) => u.id === userId);
+        return wantState && currentUser ? { ...baseResult, state: snapshot(data, currentUser) } : baseResult;
+      });
+      return json(finalPayload, 200, extraHeaders);
+    }
+    if (serialized?.__streamFile) {
+      const streamFile = serialized.__streamFile;
+      return new Response(await fileStream(streamFile), {
+        headers: {
+          ...fileHeaders(streamFile.mime, streamFile.nama, serialized.download, streamFile.size),
+          ...(serialized.etag ? { 'Cache-Control': 'private, no-cache', ETag: serialized.etag } : {}),
+        },
+      });
+    }
+    return serialized;
   } catch (error) {
     if (error.unavailable) return json({ error: error.message }, 503);
     if (error instanceof ApiError) {

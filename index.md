@@ -63,3 +63,8 @@
 - `lib/pdf-editor.js` — Ekstraksi blok teks PDF (`pdfjs-dist`) dan generator PDF A4 lokal (`pdf-lib`) di browser.
 - `components/views/QuickNonSpoSubmitView.jsx` — Alur unggah cepat PDF non-SPO (drag & drop 1 langkah tanpa revisi).
 - `components/views/PdfEditorView.jsx` — Editor blok & daftar UU bernomor (geser urutan otomatis renumber, format teks, unduh/terapkan PDF).
+- `lib/regulations.js` — Parser kutipan peraturan eksternal (UU, Perppu, PP, Perpres, Permenkes, Kepmenkes) dan helper status keberlakuan.
+- `lib/pdf-regulations.js` — Ekstraktor teks PDF lokal di browser (`pdfjs-dist`) untuk memindai rujukan peraturan.
+- `server/bpk-checker.mjs` — Pemeriksa status keberlakuan peraturan ke `peraturan.bpk.go.id` (dengan fallback `jdih.kemkes.go.id` untuk Permenkes/Kepmenkes) dengan validasi identitas ketat.
+- `components/regulations/DocumentRegulationsPanel.jsx` — Banner peringatan & panel daftar dasar hukum pada detail dokumen dan verifikasi.
+- `components/views/AdminRegulationsView.jsx` & `app/(app)/admin/regulasi/page.jsx` — Halaman Admin (`/admin/regulasi`) untuk cek batch BPK dan override manual.

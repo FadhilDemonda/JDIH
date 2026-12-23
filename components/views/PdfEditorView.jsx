@@ -5,18 +5,31 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { Icon } from '@/components/ui/Icon';
-import { fileUrl, uploadChunkedFile, versionPath } from '@/lib/api';
-import { canDecideDocument, getCurrentUser, getUnit, isAnyDecider } from '@/lib/domain';
+import { api, fileUrl, uploadChunkedFile, versionPath } from '@/lib/api';
+import { canDecideDocument, getCurrentUser, getUnit, getVersionRegulations, isAnyDecider } from '@/lib/domain';
 import { formatDateID } from '@/lib/format';
+import { extractRegulationsFromPdfSource } from '@/lib/pdf-regulations';
+import { extractRegulationsFromText, getRegulationStatusBadge, isRevokedStatus } from '@/lib/regulations';
 import {
   applyOverlaysToOriginalPdf,
+  computeFlexibleLineBox,
   createAreaBlockFromSelection,
   extractCleanBackgroundPatch,
-  extractPdfPages,
+  extractSinglePdfPage,
   formatListMarker,
   resolveCssFontFamily,
   sampleBlockColorsFromCanvas,
 } from '@/lib/pdf-editor';
+
+const pdfBufferCache = new Map();
+function rememberPdfBuffer(key, buffer) {
+  if (!key || !buffer) return;
+  if (pdfBufferCache.size >= 3 && !pdfBufferCache.has(key)) {
+    const oldestKey = pdfBufferCache.keys().next().value;
+    if (oldestKey) pdfBufferCache.delete(oldestKey);
+  }
+  pdfBufferCache.set(key, buffer);
+}
 
 function makeItemId() {
   return `itm-${Math.random().toString(36).slice(2, 9)}`;
@@ -39,53 +52,47 @@ function serializeDraftPages(pages) {
     .filter((pg) => pg.blocks.length > 0);
 }
 
-function mergeDraftIntoPages(pages, draftPages) {
-  if (!Array.isArray(draftPages) || !draftPages.length) return { pages, restoredCount: 0 };
+function mergeBlocksIntoPage(page, savedBlocks) {
+  if (!Array.isArray(savedBlocks) || !savedBlocks.length) return { page, restoredCount: 0 };
   let restoredCount = 0;
-  const byPage = new Map(draftPages.map((dp) => [dp.pageIndex, dp.blocks || []]));
+  const nextBlocks = [...(page.blocks || [])];
+  const customToPrepend = [];
 
-  const merged = (pages || []).map((pg) => {
-    const savedBlocks = byPage.get(pg.pageIndex);
-    if (!savedBlocks || !savedBlocks.length) return pg;
-
-    const nextBlocks = [...pg.blocks];
-    const customToPrepend = [];
-
-    for (const saved of savedBlocks) {
-      if (saved.isCustomArea) {
-        customToPrepend.push({ ...saved, bgPatchDataUrl: null, modified: true });
-        restoredCount += 1;
-        continue;
-      }
-      const matchIdx = nextBlocks.findIndex(
-        (b) =>
-          b.id === saved.id ||
-          (b.type === saved.type &&
-            Math.abs(b.box.x - saved.box.x) <= 6 &&
-            Math.abs(b.box.yTop - saved.box.yTop) <= 6)
-      );
-      if (matchIdx !== -1) {
-        nextBlocks[matchIdx] = {
-          ...nextBlocks[matchIdx],
-          ...saved,
-          id: nextBlocks[matchIdx].id,
-          bgPatchDataUrl: null,
-          modified: true,
-        };
-        restoredCount += 1;
-      } else {
-        customToPrepend.push({ ...saved, bgPatchDataUrl: null, modified: true });
-        restoredCount += 1;
-      }
+  for (const saved of savedBlocks) {
+    if (saved.isCustomArea) {
+      customToPrepend.push({ ...saved, bgPatchDataUrl: null, modified: true });
+      restoredCount += 1;
+      continue;
     }
+    const matchIdx = nextBlocks.findIndex(
+      (b) =>
+        b.id === saved.id ||
+        (b.type === saved.type &&
+          Math.abs((b.originalBox?.x ?? b.box.x) - (saved.originalBox?.x ?? saved.box.x)) <= 6 &&
+          Math.abs((b.originalBox?.yTop ?? b.box.yTop) - (saved.originalBox?.yTop ?? saved.box.yTop)) <= 6)
+    );
+    if (matchIdx !== -1) {
+      nextBlocks[matchIdx] = {
+        ...nextBlocks[matchIdx],
+        ...saved,
+        id: nextBlocks[matchIdx].id,
+        bgPatchDataUrl: null,
+        modified: true,
+      };
+      restoredCount += 1;
+    } else {
+      customToPrepend.push({ ...saved, bgPatchDataUrl: null, modified: true });
+      restoredCount += 1;
+    }
+  }
 
-    return {
-      ...pg,
+  return {
+    page: {
+      ...page,
       blocks: [...customToPrepend, ...nextBlocks],
-    };
-  });
-
-  return { pages: merged, restoredCount };
+    },
+    restoredCount,
+  };
 }
 
 function formatSavedTime(iso) {
@@ -161,7 +168,7 @@ function FitListOverlay({ items, listStyle = 'decimal', fontPx, lineHeightPx, nu
   );
 }
 
-function RichEditable({ html, onChange, onFocusBlock, className = '' }) {
+function RichEditable({ html, onChange, onFocusBlock, onBlurBlock, className = '' }) {
   const ref = useRef(null);
   const lastHtmlRef = useRef(html);
 
@@ -191,6 +198,7 @@ function RichEditable({ html, onChange, onFocusBlock, className = '' }) {
         if (next !== lastHtmlRef.current) {
           onChange(next);
         }
+        onBlurBlock?.();
       }}
     />
   );
@@ -219,6 +227,8 @@ export function PdfEditorView() {
   const originalBytesRef = useRef(null);
   const canvasRef = useRef(null);
   const frameRef = useRef(null);
+  const pendingDraftRef = useRef(new Map());
+  const resizingRef = useRef(null);
   const [pdfDocProxy, setPdfDocProxy] = useState(null);
 
   const [sourceName, setSourceName] = useState('');
@@ -235,6 +245,45 @@ export function PdfEditorView() {
   const [busyAction, setBusyAction] = useState('');
   const [dragItem, setDragItem] = useState(null);
   const [lastSavedAt, setLastSavedAt] = useState('');
+  const [editorRegs, setEditorRegs] = useState({ loading: false, checked: false, items: [] });
+
+  async function scanPdfRegulations(rawBytes, targetVersionId, { recheckManual = false } = {}) {
+    if (!rawBytes) return;
+    setEditorRegs((prev) => ({ ...prev, loading: true }));
+    try {
+      const extracted = await extractRegulationsFromPdfSource({ data: rawBytes });
+      if (!extracted.items.length) {
+        setEditorRegs((prev) => ({
+          loading: false,
+          checked: true,
+          items: targetVersionId ? prev.items : [],
+        }));
+        return;
+      }
+      if (targetVersionId) {
+        const res = await api(versionPath(targetVersionId, '/regulations/sync'), 'POST', {
+          items: extracted.items,
+          sumber: 'AUTO_PDF',
+          replaceAuto: true,
+          recheckManual,
+        });
+        if (res?.state) setSnapshot(res.state);
+        setEditorRegs((prev) => ({ ...prev, loading: false, checked: true }));
+      } else {
+        const res = await api('regulations/check-preview', 'POST', {
+          items: extracted.items,
+          force: recheckManual,
+        });
+        setEditorRegs({
+          loading: false,
+          checked: true,
+          items: Array.isArray(res?.items) ? res.items : [],
+        });
+      }
+    } catch {
+      setEditorRegs((prev) => ({ ...prev, loading: false, checked: true }));
+    }
+  }
 
   useEffect(() => {
     if (!allowed) {
@@ -247,43 +296,10 @@ export function PdfEditorView() {
     setSourceName(name);
     setSelectedBlockId('');
     setCurrentPageIdx(0);
+    pendingDraftRef.current = new Map();
     originalBytesRef.current = new Uint8Array(buffer.slice(0));
 
     try {
-      const extracted = await extractPdfPages(buffer);
-      setIsScanned(extracted.isScanned);
-      let loadedPages = extracted.pages;
-      let restoredAt = '';
-      let restoredCount = 0;
-
-      const draftKey = getDraftStorageKey(ver?.id, name);
-      if (draftKey && typeof window !== 'undefined') {
-        try {
-          const raw = window.localStorage.getItem(draftKey);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            const result = mergeDraftIntoPages(extracted.pages, parsed?.pages);
-            if (result.restoredCount > 0) {
-              loadedPages = result.pages;
-              restoredCount = result.restoredCount;
-              restoredAt = parsed?.savedAt || '';
-            }
-          }
-        } catch {}
-      }
-
-      setPages(loadedPages);
-      setLastSavedAt(restoredAt);
-      if (restoredCount > 0) {
-        showToast(`Draf lokal dipulihkan (${restoredCount} blok).`, 'success');
-      }
-      if (extracted.isScanned) {
-        setSelectMode('area');
-      }
-
-      const firstList = loadedPages[0]?.blocks.find((b) => b.type === 'list');
-      if (firstList) setSelectedBlockId(firstList.id);
-
       const pdfjs = await import('pdfjs-dist');
       pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
       const task = pdfjs.getDocument({
@@ -297,10 +313,69 @@ export function PdfEditorView() {
         fontExtraProperties: true,
       });
       const proxy = await task.promise;
+      const pageCount = proxy.numPages || 1;
+      const first = await extractSinglePdfPage(proxy, 1);
+      const page0 = first.pageModel;
+      setIsScanned(first.charCount < 20);
+
+      let restoredAt = '';
+      let restoredCount = 0;
+      const draftByPage = new Map();
+      const draftKey = getDraftStorageKey(ver?.id, name);
+      if (draftKey && typeof window !== 'undefined') {
+        try {
+          const raw = window.localStorage.getItem(draftKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            for (const dp of parsed?.pages || []) {
+              if (Array.isArray(dp?.blocks) && dp.blocks.length > 0) {
+                draftByPage.set(dp.pageIndex, dp.blocks);
+              }
+            }
+            restoredAt = parsed?.savedAt || '';
+          }
+        } catch {}
+      }
+
+      const merged0 = mergeBlocksIntoPage(page0, draftByPage.get(0));
+      restoredCount += merged0.restoredCount;
+      draftByPage.delete(0);
+
+      const loadedPages = [merged0.page];
+      for (let i = 1; i < pageCount; i += 1) {
+        const savedForPage = draftByPage.get(i) || [];
+        if (savedForPage.length > 0) {
+          pendingDraftRef.current.set(i, savedForPage);
+          restoredCount += savedForPage.length;
+        }
+        loadedPages.push({
+          pageIndex: i,
+          pageWidth: page0.pageWidth,
+          pageHeight: page0.pageHeight,
+          extracted: false,
+          blocks: savedForPage.map((b) => ({ ...b, bgPatchDataUrl: null, modified: true })),
+          rawItems: [],
+        });
+      }
+
+      setPages(loadedPages);
+      setLastSavedAt(restoredAt);
+      if (restoredCount > 0) {
+        showToast(`Draf lokal dipulihkan (${restoredCount} blok).`, 'success');
+      }
+      if (first.charCount < 20) {
+        setSelectMode('area');
+      }
+
       setPdfDocProxy((prev) => {
         prev?.destroy?.().catch(() => {});
         return proxy;
       });
+      if (!first.isScanned) {
+        void scanPdfRegulations(buffer, ver?.id);
+      } else {
+        setEditorRegs({ loading: false, checked: true, items: [] });
+      }
     } catch {
       showToast('Gagal membaca isi berkas PDF.', 'error');
     } finally {
@@ -316,9 +391,14 @@ export function PdfEditorView() {
       try {
         const pdfAtt = ver.attachments?.find((file) => file.kind === 'PDF');
         const fileTarget = pdfAtt?.id || (ver.metode === 'TEMPLATE' ? 'pdf' : 'scan');
-        const res = await fetch(fileUrl(ver, fileTarget), { credentials: 'same-origin' });
-        if (!res.ok) throw new Error('Berkas PDF tidak tersedia.');
-        const buf = await res.arrayBuffer();
+        const cacheKey = pdfAtt?.id ? `${ver.id}:${pdfAtt.id}` : '';
+        let buf = cacheKey ? pdfBufferCache.get(cacheKey) : null;
+        if (!buf) {
+          const res = await fetch(fileUrl(ver, fileTarget), { credentials: 'same-origin' });
+          if (!res.ok) throw new Error('Berkas PDF tidak tersedia.');
+          buf = await res.arrayBuffer();
+          if (cacheKey) rememberPdfBuffer(cacheKey, buf);
+        }
         if (!cancelled) {
           await loadPdfBuffer(buf, pdfAtt?.nama || `${ver.judul || 'Dokumen'}.pdf`);
         }
@@ -336,6 +416,32 @@ export function PdfEditorView() {
   }, [allowed, ver?.id]);
 
   useEffect(() => {
+    if (!pdfDocProxy) return undefined;
+    const targetPage = pages[currentPageIdx];
+    if (!targetPage || targetPage.extracted !== false) return undefined;
+    let active = true;
+
+    async function extractSelectedPage() {
+      try {
+        const { charCount, pageModel } = await extractSinglePdfPage(pdfDocProxy, currentPageIdx + 1);
+        if (!active) return;
+        if (charCount >= 20) setIsScanned(false);
+        const pendingBlocks = pendingDraftRef.current.get(currentPageIdx);
+        pendingDraftRef.current.delete(currentPageIdx);
+        const merged = mergeBlocksIntoPage(pageModel, pendingBlocks);
+        setPages((prev) =>
+          prev.map((pg, idx) => (idx === currentPageIdx ? { ...merged.page, extracted: true } : pg))
+        );
+      } catch {}
+    }
+
+    void extractSelectedPage();
+    return () => {
+      active = false;
+    };
+  }, [pdfDocProxy, currentPageIdx, pages[currentPageIdx]?.extracted]);
+
+  useEffect(() => {
     return () => {
       pdfDocProxy?.destroy?.().catch(() => {});
     };
@@ -350,7 +456,12 @@ export function PdfEditorView() {
       try {
         const page = await pdfDocProxy.getPage(currentPageIdx + 1);
         if (!active || !canvasRef.current) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const baseVp = page.getViewport({ scale: 1.45 });
+        const dpr = Math.min(
+          window.devicePixelRatio || 1,
+          2,
+          Math.sqrt(6000000 / Math.max(1, baseVp.width * baseVp.height))
+        );
         const viewport = page.getViewport({ scale: 1.45 * dpr });
         const canvas = canvasRef.current;
         canvas.width = Math.floor(viewport.width);
@@ -419,12 +530,19 @@ export function PdfEditorView() {
 
   const visibleBlocks = useMemo(() => {
     if (!currentPage) return [];
-    if (filterMode === 'MODIFIED') return currentPage.blocks.filter((b) => b.modified);
-    if (filterMode === 'LIST') return currentPage.blocks.filter((b) => b.type === 'list');
+    let filtered;
+    if (filterMode === 'MODIFIED') filtered = currentPage.blocks.filter((b) => b.modified);
+    else if (filterMode === 'LIST') filtered = currentPage.blocks.filter((b) => b.type === 'list');
     // FOCUSED (default): hanya Daftar Bernomor + Blok Area yang dibuat + blok lain yang sedang dipilih/diubah
-    return currentPage.blocks.filter(
-      (b) => b.type === 'list' || b.isCustomArea || b.modified || b.id === selectedBlockId
-    );
+    else {
+      filtered = currentPage.blocks.filter(
+        (b) => b.type === 'list' || b.isCustomArea || b.modified || b.id === selectedBlockId
+      );
+    }
+    return filtered
+      .map((block, index) => ({ block, index }))
+      .sort((a, b) => ((b.block.editedAt || 0) - (a.block.editedAt || 0)) || (a.index - b.index))
+      .map((entry) => entry.block);
   }, [currentPage, filterMode, selectedBlockId]);
 
   if (!allowed) return null;
@@ -433,7 +551,33 @@ export function PdfEditorView() {
     document.execCommand(cmd, false, null);
   }
 
-  function updateBlockInPage(blockId, updater) {
+  function recomputeBoxIfAuto(block, pageWidth) {
+    if (!block || block.type !== 'line' || !block.autoExpand || block.manualWidth || block.align === 'justify') {
+      return block;
+    }
+    const nextBox = computeFlexibleLineBox(block, block.html, pageWidth);
+    if (Math.abs(nextBox.x - block.box.x) > 0.5 || Math.abs(nextBox.width - block.box.width) > 0.5) {
+      return { ...block, box: nextBox, bgPatchDataUrl: null };
+    }
+    return block;
+  }
+
+  function touchBlockOrder(blockId) {
+    if (!blockId) return;
+    const nowTs = Date.now();
+    setPages((prev) =>
+      prev.map((pg, idx) =>
+        idx !== currentPageIdx
+          ? pg
+          : {
+              ...pg,
+              blocks: pg.blocks.map((b) => (b.id === blockId ? { ...b, editedAt: nowTs } : b)),
+            }
+      )
+    );
+  }
+
+  function updateBlockInPage(blockId, updater, { bumpOrder = true } = {}) {
     setPages((prev) =>
       prev.map((pg, idx) =>
         idx !== currentPageIdx
@@ -442,7 +586,13 @@ export function PdfEditorView() {
               ...pg,
               blocks: pg.blocks.map((b) => {
                 if (b.id !== blockId) return b;
-                const next = updater(b);
+                let next = updater(b);
+                if (bumpOrder && next.modified) {
+                  next = { ...next, editedAt: Date.now() };
+                }
+                if (next.modified && next.type === 'line') {
+                  next = recomputeBoxIfAuto(next, pg.pageWidth);
+                }
                 if (next.modified && !next.bgPatchDataUrl && canvasRef.current) {
                   const patch = extractCleanBackgroundPatch(canvasRef.current, pg.pageWidth, pg.pageHeight, next.box);
                   if (patch) return { ...next, bgPatchDataUrl: patch };
@@ -457,10 +607,14 @@ export function PdfEditorView() {
   function resetBlock(blockId) {
     updateBlockInPage(blockId, (b) => {
       const orig = b.originalStyle || {};
+      const origBox = b.originalBox ? { ...b.originalBox } : b.box;
       if (b.type === 'list') {
         return {
           ...b,
           modified: false,
+          editedAt: 0,
+          box: origBox,
+          bgPatchDataUrl: null,
           fontSize: orig.fontSize ?? b.fontSize,
           lineHeight: orig.lineHeight ?? b.lineHeight,
           numColWidth: orig.numColWidth ?? b.numColWidth,
@@ -476,6 +630,11 @@ export function PdfEditorView() {
       return {
         ...b,
         modified: false,
+        editedAt: 0,
+        manualWidth: false,
+        autoExpand: orig.autoExpand ?? true,
+        box: origBox,
+        bgPatchDataUrl: null,
         fontSize: orig.fontSize ?? b.fontSize,
         fontFamily: orig.fontFamily ?? b.fontFamily,
         textColor: orig.textColor ?? b.textColor,
@@ -484,7 +643,7 @@ export function PdfEditorView() {
         align: orig.align ?? b.align,
         html: b.originalHtml,
       };
-    });
+    }, { bumpOrder: false });
   }
 
   function removeCustomBlock(blockId) {
@@ -508,7 +667,7 @@ export function PdfEditorView() {
       ...b,
       html,
       modified: html !== b.originalHtml,
-    }));
+    }), { bumpOrder: false });
   }
 
   function updateListItemHtml(blockId, itemId, html) {
@@ -516,7 +675,7 @@ export function PdfEditorView() {
       ...b,
       modified: true,
       items: b.items.map((it) => (it.id === itemId ? { ...it, html } : it)),
-    }));
+    }), { bumpOrder: false });
   }
 
   function moveListItem(blockId, fromIdx, toIdx) {
@@ -550,8 +709,10 @@ export function PdfEditorView() {
 
   function selectBlock(blockId) {
     setSelectedBlockId(blockId);
-    const el = document.getElementById(`editor-block-${blockId}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    touchBlockOrder(blockId);
+    setTimeout(() => {
+      document.getElementById(`editor-block-${blockId}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 30);
   }
 
   async function handleLocalFile(file) {
@@ -562,6 +723,67 @@ export function PdfEditorView() {
     }
     const buf = await file.arrayBuffer();
     await loadPdfBuffer(buf, file.name);
+  }
+
+  function handleResizeStart(e, block) {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!currentPage || !previewScale) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    resizingRef.current = {
+      pointerId: e.pointerId,
+      blockId: block.id,
+      startClientX: e.clientX,
+      startWidth: block.box.width,
+      x: block.box.x,
+      pageWidth: currentPage.pageWidth,
+      scale: previewScale,
+    };
+  }
+
+  function handleResizeMove(e) {
+    const rs = resizingRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const deltaPts = (e.clientX - rs.startClientX) / rs.scale;
+    const maxW = Math.max(24, rs.pageWidth - rs.x - 12);
+    const nextWidth = Math.max(24, Math.min(maxW, Math.round((rs.startWidth + deltaPts) * 100) / 100));
+    setPages((prev) =>
+      prev.map((pg, idx) =>
+        idx !== currentPageIdx
+          ? pg
+          : {
+              ...pg,
+              blocks: pg.blocks.map((b) =>
+                b.id !== rs.blockId
+                  ? b
+                  : { ...b, modified: true, manualWidth: true, autoExpand: false, box: { ...b.box, width: nextWidth } }
+              ),
+            }
+      )
+    );
+  }
+
+  function finishResize(e) {
+    const rs = resizingRef.current;
+    if (!rs || (e?.pointerId !== undefined && rs.pointerId !== e.pointerId)) return;
+    e?.stopPropagation?.();
+    resizingRef.current = null;
+    if (!canvasRef.current) return;
+    setPages((prev) =>
+      prev.map((pg, idx) =>
+        idx !== currentPageIdx
+          ? pg
+          : {
+              ...pg,
+              blocks: pg.blocks.map((b) => {
+                if (b.id !== rs.blockId) return b;
+                const patch = extractCleanBackgroundPatch(canvasRef.current, pg.pageWidth, pg.pageHeight, b.box);
+                return { ...b, editedAt: Date.now(), bgPatchDataUrl: patch || null };
+              }),
+            }
+      )
+    );
   }
 
   function getRelativeCoords(e) {
@@ -628,6 +850,7 @@ export function PdfEditorView() {
     const bgPatch = extractCleanBackgroundPatch(canvasRef.current, currentPage.pageWidth, currentPage.pageHeight, draftBlock.box);
     const newBlock = {
       ...draftBlock,
+      editedAt: Date.now(),
       textColor: sampled.textColor,
       bgColor: sampled.bgColor,
       bgPatchDataUrl: bgPatch,
@@ -739,6 +962,7 @@ export function PdfEditorView() {
           kind: 'PDF',
           onState: setSnapshot,
         });
+        await scanPdfRegulations(bytes, ver.id);
         const draftKey = getDraftStorageKey(ver?.id, sourceName);
         if (draftKey && typeof window !== 'undefined') {
           try {
@@ -762,6 +986,38 @@ export function PdfEditorView() {
   }
 
   const unit = doc ? getUnit(state, doc.unit_id) : null;
+
+  const detectedRegs = useMemo(() => {
+    const raw = ver?.id
+      ? getVersionRegulations(state, ver.id).map(({ reg }) => reg)
+      : editorRegs.items;
+    const score = (s) => (isRevokedStatus(s) ? 0 : s === 'DIUBAH' ? 1 : s === 'PERLU_CEK_MANUAL' ? 2 : 3);
+    return [...raw].sort((a, b) => score(a.status) - score(b.status));
+  }, [ver?.id, state, editorRegs.items]);
+
+  const revokedRegCount = detectedRegs.filter((r) => isRevokedStatus(r.status)).length;
+
+  const detectedRegsByKey = useMemo(
+    () => new Map(detectedRegs.map((r) => [r.key, r])),
+    [detectedRegs]
+  );
+
+  function getItemRegulations(html) {
+    const plain = String(html || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!plain) return [];
+    return extractRegulationsFromText(plain).map((c) => {
+      const matched = detectedRegsByKey.get(c.key);
+      if (matched) return matched;
+      return {
+        ...c,
+        status: editorRegs.loading ? 'BELUM_DICEK' : 'PERLU_CEK_MANUAL',
+      };
+    });
+  }
 
   return (
     <>
@@ -874,6 +1130,7 @@ export function PdfEditorView() {
                   onPointerMove={handleCanvasPointerMove}
                   onPointerUp={handleCanvasPointerUp}
                   onPointerCancel={() => setMarquee(null)}
+                  onLostPointerCapture={() => setMarquee(null)}
                 >
                   <canvas ref={canvasRef} className="pdf-canvas-el" />
                   <div className="pdf-overlay-layer">
@@ -963,6 +1220,21 @@ export function PdfEditorView() {
                               />
                             )
                           ) : null}
+                          {isSelected ? (
+                            <span
+                              className="pdf-resize-handle"
+                              role="separator"
+                              aria-orientation="vertical"
+                              aria-label="Tarik untuk atur lebar kotak"
+                              title="Tarik untuk atur lebar kotak"
+                              onPointerDown={(e) => handleResizeStart(e, block)}
+                              onPointerMove={handleResizeMove}
+                              onPointerUp={finishResize}
+                              onPointerCancel={finishResize}
+                              onLostPointerCapture={finishResize}
+                              onClick={(e) => e.stopPropagation()}
+                            />
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1010,13 +1282,28 @@ export function PdfEditorView() {
                 </div>
 
                 <div className="pdf-toolbar-group">
+                  {revokedRegCount > 0 ? (
+                    <span className="status-pill status-danger">{revokedRegCount} Dicabut</span>
+                  ) : null}
+                  {!isScanned ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-compact"
+                      title="Cek ulang status dasar hukum ke JDIH BPK & Kemenkes"
+                      disabled={editorRegs.loading || Boolean(busyAction)}
+                      onClick={() => scanPdfRegulations(originalBytesRef.current, ver?.id, { recheckManual: true })}
+                    >
+                      <Icon name="search" size={14} />
+                      <span>{editorRegs.loading ? 'Mengecek…' : 'Cek Status'}</span>
+                    </button>
+                  ) : null}
                   <select
                     aria-label="Filter blok"
                     className="input pdf-toolbar-select"
                     value={filterMode}
                     onChange={(e) => setFilterMode(e.target.value)}
                   >
-                    <option value="FOCUSED">Area & Daftar Bernomor</option>
+                    <option value="FOCUSED">Area &amp; Daftar Bernomor</option>
                     <option value="LIST">Hanya Daftar Bernomor ({currentPage.blocks.filter((b) => b.type === 'list').length})</option>
                     <option value="MODIFIED">Yang Diubah ({currentPage.blocks.filter((b) => b.modified).length})</option>
                   </select>
@@ -1026,7 +1313,7 @@ export function PdfEditorView() {
               <div className="pdf-editor-blocks">
                 {visibleBlocks.length === 0 ? (
                   <div className="empty-state">
-                    <p>Tarik kotak langsung di PDF sebelah kiri untuk memilih teks yang ingin diganti.</p>
+                    <p>Tarik kotak (Blok Area) atau klik teks (Pilih Baris) di PDF sebelah kiri untuk mulai mengedit.</p>
                   </div>
                 ) : (
                   visibleBlocks.map((block) => (
@@ -1159,31 +1446,59 @@ export function PdfEditorView() {
 
                       {block.type === 'list' ? (
                         <div className="pdf-list-items">
-                          {block.items.map((item, idx) => (
-                            <div
-                              key={item.id}
-                              className="pdf-list-row"
-                              draggable
-                              onDragStart={() => setDragItem({ blockId: block.id, idx })}
-                              onDragOver={(e) => e.preventDefault()}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                if (dragItem && dragItem.blockId === block.id) {
-                                  moveListItem(block.id, dragItem.idx, idx);
-                                }
-                                setDragItem(null);
-                              }}
-                            >
-                              <span className="pdf-list-num tabular" title="Seret untuk memindahkan urutan nomor">
-                                {formatListMarker(idx, block.listStyle || 'decimal')}
-                              </span>
-                              <RichEditable
-                                html={item.html}
-                                onFocusBlock={() => setSelectedBlockId(block.id)}
-                                onChange={(val) => updateListItemHtml(block.id, item.id, val)}
-                                className="pdf-list-input"
-                              />
-                              <div className="pdf-list-actions">
+                          {block.items.map((item, idx) => {
+                            const itemRegs = getItemRegulations(item.html);
+                            const hasRevokedItem = itemRegs.some((r) => isRevokedStatus(r.status));
+                            return (
+                              <div
+                                key={item.id}
+                                className={`pdf-list-row${hasRevokedItem ? ' is-reg-revoked' : ''}`}
+                                draggable
+                                onDragStart={() => setDragItem({ blockId: block.id, idx })}
+                                onDragOver={(e) => e.preventDefault()}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  if (dragItem && dragItem.blockId === block.id) {
+                                    moveListItem(block.id, dragItem.idx, idx);
+                                  }
+                                  setDragItem(null);
+                                }}
+                              >
+                                <span className="pdf-list-num tabular" title="Seret untuk memindahkan urutan nomor">
+                                  {formatListMarker(idx, block.listStyle || 'decimal')}
+                                </span>
+                                <div className="pdf-list-content">
+                                  <RichEditable
+                                    html={item.html}
+                                    onFocusBlock={() => setSelectedBlockId(block.id)}
+                                    onBlurBlock={() => { if (block.modified) touchBlockOrder(block.id); }}
+                                    onChange={(val) => updateListItemHtml(block.id, item.id, val)}
+                                    className="pdf-list-input"
+                                  />
+                                  {itemRegs.length > 0 ? (
+                                    <div className="pdf-item-reg-row">
+                                      {itemRegs.map((reg) => {
+                                        const badge = getRegulationStatusBadge(reg.status);
+                                        return (
+                                          <span key={reg.id || reg.key} className="regulation-badges">
+                                            <span className={`status-pill status-${badge.tone}`}>
+                                              {reg.status === 'BELUM_DICEK' && editorRegs.loading ? 'Memeriksa…' : badge.label}
+                                            </span>
+                                            {reg.replaced_by ? (
+                                              <span>→ {reg.replaced_by}</span>
+                                            ) : null}
+                                            {reg.source_url ? (
+                                              <a href={reg.source_url} target="_blank" rel="noopener noreferrer">
+                                                {reg.source_url.includes('kemkes.go.id') ? 'Cek Kemenkes' : 'Cek BPK'}
+                                              </a>
+                                            ) : null}
+                                          </span>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : null}
+                                </div>
+                                <div className="pdf-list-actions">
                                 <button
                                   type="button"
                                   className="icon-btn"
@@ -1213,7 +1528,8 @@ export function PdfEditorView() {
                                 </button>
                               </div>
                             </div>
-                          ))}
+                            );
+                          })}
                           <button
                             type="button"
                             className="btn btn-ghost btn-compact"
@@ -1228,6 +1544,7 @@ export function PdfEditorView() {
                         <RichEditable
                           html={block.html}
                           onFocusBlock={() => setSelectedBlockId(block.id)}
+                          onBlurBlock={() => { if (block.modified) touchBlockOrder(block.id); }}
                           onChange={(val) => updateLineHtml(block.id, val)}
                           className={`align-${block.align || 'left'}`}
                         />

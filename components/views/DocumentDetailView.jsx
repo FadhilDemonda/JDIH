@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useJdih } from '@/components/providers/JdihProvider';
 import { DocumentPreviewStage } from '@/components/preview/DocumentPreviewStage';
+import { RegulationWarningBanner } from '@/components/regulations/DocumentRegulationsPanel';
 import { Icon } from '@/components/ui/Icon';
 import { fileUrl, uploadChunkedFile, versionPath } from '@/lib/api';
 import {
@@ -227,6 +228,8 @@ export function DocumentDetailView({ docId }) {
           <Link href={`/pengajuan/${openRev.id}`} className="btn btn-secondary btn-compact">Buka Draf Revisi</Link>
         </div>
       ) : null}
+
+      <RegulationWarningBanner state={state} versionId={activeVersion.id} />
 
       <div className="workbench-grid">
         <div>

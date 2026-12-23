@@ -24,6 +24,8 @@ const EMPTY_SNAPSHOT = {
   reviewLogs: [],
   documentLogs: [],
   notifications: [],
+  externalRegulations: [],
+  documentRegulations: [],
 };
 
 export function JdihProvider({ children }) {

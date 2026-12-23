@@ -13,6 +13,7 @@ import {
   getPrimaryPublishedVersion,
   getSortedCategories,
   getUnit,
+  getVersionRegulationSummary,
   isAnyAuthor,
   isCategoryActive,
 } from '@/lib/domain';
@@ -376,6 +377,7 @@ export function DocumentListView({ myUnitsOnly = false }) {
                     {rows.map(({ doc, version, eff }) => {
                       const unit = getUnit(state, doc.unit_id);
                       const cat = getCategory(state, doc.category_id);
+                      const regSummary = getVersionRegulationSummary(state, version.id);
                       return (
                         <tr key={doc.id} className="document-link-row">
                           <td>
@@ -389,11 +391,16 @@ export function DocumentListView({ myUnitsOnly = false }) {
                           <td>{cat ? cat.label : '-'}</td>
                           <td className="tabular">{formatDateID(version.tgl_berlaku)}</td>
                           <td>
-                            {doc.status_aktif === 'TIDAK_AKTIF' ? (
-                              <span className="status-pill status-danger">Tidak Aktif</span>
-                            ) : (
-                              <span className={`status-pill status-${eff.tone}`}>{eff.label}</span>
-                            )}
+                            <div className="regulation-badges">
+                              {doc.status_aktif === 'TIDAK_AKTIF' ? (
+                                <span className="status-pill status-danger">Tidak Aktif</span>
+                              ) : (
+                                <span className={`status-pill status-${eff.tone}`}>{eff.label}</span>
+                              )}
+                              {regSummary.revokedCount > 0 ? (
+                                <span className="status-pill status-danger">Dasar Hukum Dicabut</span>
+                              ) : null}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -406,15 +413,21 @@ export function DocumentListView({ myUnitsOnly = false }) {
                 {rows.map(({ doc, version, eff }) => {
                   const unit = getUnit(state, doc.unit_id);
                   const cat = getCategory(state, doc.category_id);
+                  const regSummary = getVersionRegulationSummary(state, version.id);
                   return (
                     <li key={doc.id} className="responsive-card document-link-row">
                       <div className="responsive-card-head">
                         <h3><Link href={`/dokumen/${doc.id}`} className="table-title-link">{version.judul}</Link></h3>
-                        {doc.status_aktif === 'TIDAK_AKTIF' ? (
-                          <span className="status-pill status-danger">Tidak Aktif</span>
-                        ) : (
-                          <span className={`status-pill status-${eff.tone}`}>{eff.label}</span>
-                        )}
+                        <div className="regulation-badges">
+                          {doc.status_aktif === 'TIDAK_AKTIF' ? (
+                            <span className="status-pill status-danger">Tidak Aktif</span>
+                          ) : (
+                            <span className={`status-pill status-${eff.tone}`}>{eff.label}</span>
+                          )}
+                          {regSummary.revokedCount > 0 ? (
+                            <span className="status-pill status-danger">Dasar Hukum Dicabut</span>
+                          ) : null}
+                        </div>
                       </div>
                       <dl>
                         <div><dt>Nomor</dt><dd className="tabular">{version.nomor} · Rev {version.revisi_label}</dd></div>

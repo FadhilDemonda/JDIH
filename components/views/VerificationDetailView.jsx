@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useJdih, useLeaveProtection } from '@/components/providers/JdihProvider';
 import { AnnotationList, DocumentPreviewStage } from '@/components/preview/DocumentPreviewStage';
+import { RegulationWarningBanner } from '@/components/regulations/DocumentRegulationsPanel';
 import { Icon } from '@/components/ui/Icon';
 import { fileUrl, versionPath } from '@/lib/api';
 import {
@@ -17,6 +18,7 @@ import {
   getScanPdfAttachment,
   getUnit,
   getUser,
+  getVersionRegulationSummary,
   returnedAnnotations,
 } from '@/lib/domain';
 import { formatDateID, formatReviewActionLabel, formatTimestamp, getStatusBadge } from '@/lib/format';
@@ -121,6 +123,7 @@ export function VerificationDetailView({ versionId }) {
     document_id: doc.id,
     version_id: ver.id,
   }) : null;
+  const regSummary = getVersionRegulationSummary(state, ver.id);
 
   async function handleApprove() {
     if (!trimmedNomor) {
@@ -141,6 +144,11 @@ export function VerificationDetailView({ versionId }) {
             Dokumen <strong>{ver.judul}</strong> (<span className="tabular">{trimmedNomor}</span> · Rev {ver.revisi_label}) akan langsung diterbitkan dan dapat dibaca seluruh staf.
           </p>
           <p><strong>Mulai berlaku pada {formatDateID(ver.tgl_berlaku)}.</strong></p>
+          {regSummary.revokedCount > 0 ? (
+            <p className="field-warning" role="status">
+              Perhatian: {regSummary.revokedCount} dasar hukum rujukan berstatus Tidak Berlaku / Dicabut.
+            </p>
+          ) : null}
           {seqWarning ? (
             <p className="field-warning" role="status">{seqWarning.message}</p>
           ) : null}
@@ -215,6 +223,8 @@ export function VerificationDetailView({ versionId }) {
           </div>
         ) : null}
       </div>
+
+      <RegulationWarningBanner state={state} versionId={ver.id} />
 
       <div className="workbench-grid">
         <div>

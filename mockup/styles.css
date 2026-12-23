@@ -3975,3 +3975,128 @@ html[data-theme="dark"] .theme-svg-moon {
   border-color: var(--primary);
   box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.16);
 }
+
+.pdf-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  bottom: 0;
+  width: 10px;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pdf-resize-handle::after {
+  content: '';
+  width: 3px;
+  height: min(65%, 18px);
+  border-radius: 2px;
+  background-color: var(--primary);
+  box-shadow: 0 0 0 1px #ffffff;
+}
+
+.regulation-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.regulation-banner-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: var(--text-sm);
+}
+
+.regulation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.regulation-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  padding: 10px 12px;
+  background: var(--surface-subtle, var(--surface));
+}
+
+.regulation-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.regulation-item-title {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.regulation-item-meta {
+  font-size: var(--text-xs, 12px);
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+
+.regulation-doc-links {
+  font-size: var(--text-sm);
+}
+
+.btn-link-danger {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--danger, #dc2626);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+}
+
+.btn-link-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.stack-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pdf-list-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdf-item-reg-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs, 12px);
+  color: var(--text-muted);
+}
+
+.pdf-list-row.is-reg-revoked {
+  border-color: var(--danger, #dc2626);
+  background: rgba(220, 38, 38, 0.05);
+}

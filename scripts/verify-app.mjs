@@ -5,6 +5,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { extractDocSequenceNumber, parseUserImportText } from '../lib/format.js';
 import { checkNumberDateSequenceWarning } from '../lib/domain.js';
+import { extractRegulationsFromText } from '../lib/regulations.js';
+import { checkRegulationOnBpk } from '../server/bpk-checker.mjs';
 
 const http = process.env.JDIH_TEST_URL;
 const root = http ? null : await mkdtemp(path.join(os.tmpdir(), 'jdih-test-'));
@@ -1017,6 +1019,224 @@ async function run() {
   const { body: mutuObsAfter } = await send('reviews', { cookie: mutuStaff });
   assert(mutuObsAfter.items.some((v) => v.id === skVer3));
   console.log('Lulus validasi urutan nomor-tanggal, pembatasan verifikator perorangan (Fiska), observer Mutu/Sekretariat, larangan revisi non-SPO, dan edit PDF saat verifikasi.');
+
+  // --- External Regulation Tracking Tests ---
+  const parsedRegs = extractRegulationsFromText(
+    'Mengingat: 1. Undang-Undang Nomor 36 Tahun 2009 tentang Kesehatan; ' +
+    '2. PP No. 47 Tahun 2021; 3. Perpres 82/2018; ' +
+    '4. Permenkes Nomor 269/MENKES/PER/III/2008 tentang Rekam Medis; ' +
+    '5. PMK 24/2022; 6. Kepmenkes Nomor HK.01.07/MENKES/1128/2022; ' +
+    '7. Surat Keputusan Menteri Kesehatan RI Nomor : HK.03.05/I/1310/2011; ' +
+    '8. UU No. 36 Tahun 2009 (duplikat).'
+  );
+  assert.deepEqual(
+    parsedRegs.map((r) => r.key),
+    [
+      'UU|36|2009',
+      'PP|47|2021',
+      'PERPRES|82|2018',
+      'PERMENKES|269/MENKES/PER/III/2008|2008',
+      'PERMENKES|24|2022',
+      'KEPMENKES|HK.01.07/MENKES/1128/2022|2022',
+      'KEPMENKES|HK.03.05/I/1310/2011|2011',
+    ]
+  );
+
+  const mockRevokedFetch = async (url) => {
+    if (String(url).includes('/Search?')) {
+      return new Response('<a href="/Details/38778/uu-no-36-tahun-2009">UU 36/2009</a>', { status: 200 });
+    }
+    return new Response(
+      '<html><head><title>UU No. 36 Tahun 2009 tentang Kesehatan - JDIH BPK</title>' +
+      '<meta name="description" content="Undang-undang (UU) No. 36 Tahun 2009 tentang Kesehatan . Status: Tidak Berlaku.">' +
+      '</head><body><div>Dicabut dengan : UU No. 17 Tahun 2023 tentang Kesehatan</div></body></html>',
+      { status: 200 }
+    );
+  };
+  const bpkRevoked = await checkRegulationOnBpk(
+    { jenis: 'UU', nomor: '36', tahun: '2009' },
+    { fetchImpl: mockRevokedFetch }
+  );
+  assert.equal(bpkRevoked.ok, true);
+  assert.equal(bpkRevoked.matched, true);
+  assert.equal(bpkRevoked.status, 'DICABUT');
+  assert(bpkRevoked.replaced_by.includes('UU No. 17 Tahun 2023'));
+
+  const mockMismatchFetch = async (url) => {
+    if (String(url).includes('jdih.kemkes.go.id')) {
+      return new Response('Not found', { status: 404 });
+    }
+    if (String(url).includes('/Search?')) {
+      return new Response('<a href="/Details/102126/keppres-no-269-tahun-1968">Keppres</a>', { status: 200 });
+    }
+    return new Response(
+      '<html><head><title>Keppres No. 269 Tahun 1968 - JDIH BPK</title>' +
+      '<meta name="description" content="Keputusan Presiden No. 269 Tahun 1968. Status: Berlaku."></head></html>',
+      { status: 200 }
+    );
+  };
+  const bpkMismatch = await checkRegulationOnBpk(
+    { jenis: 'PERMENKES', nomor: '269/MENKES/PER/III/2008', tahun: '2008' },
+    { fetchImpl: mockMismatchFetch }
+  );
+  assert.equal(bpkMismatch.ok, true);
+  assert.equal(bpkMismatch.matched, false);
+  assert.equal(bpkMismatch.status, 'PERLU_CEK_MANUAL');
+
+  // JDIH Kemenkes fallback tests when BPK returns no match
+  const mockKemkesFallbackFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('peraturan.bpk.go.id')) {
+      return new Response('<html><body>Tidak ada hasil</body></html>', { status: 200 });
+    }
+    if (u.endsWith('/peraturan-menteri-kesehatan-nomor-80-tahun-2020')) {
+      return new Response(
+        '<h1>Peraturan Menteri Kesehatan Nomor 80 Tahun 2020</h1>' +
+        '<table><tr><td>Judul</td><td>Peraturan Menteri Kesehatan Nomor 80 Tahun 2020 tentang Komite Mutu Rumah Sakit</td></tr>' +
+        '<tr><td>Status</td><td>Tidak Berlaku</td></tr></table>' +
+        '<p>Dicabut:</p><p><a href="https://jdih.kemkes.go.id/documents/peraturan-menteri-kesehatan-nomor-6-tahun-2026">Peraturan Menteri Kesehatan Nomor 6 Tahun 2026 tentang Rumah Sakit</a></p>',
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/peraturan-menteri-kesehatan-nomor-11-tahun-2017')) {
+      return new Response(
+        '<h1>Peraturan Menteri Kesehatan Nomor 11 Tahun 2017</h1>' +
+        '<table><tr><td>Judul</td><td>Peraturan Menteri Kesehatan Nomor 11 Tahun 2017 tentang Keselamatan Pasien</td></tr>' +
+        '<tr><td>Status</td><td>Berlaku</td></tr></table>' +
+        '<p>Mencabut:</p><p>Peraturan Menteri Kesehatan Nomor 1691/MENKES/Per/VIII/2011</p>',
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/keputusan-menteri-kesehatan-nomor-hk0107menkes11282022')) {
+      return new Response(
+        '<h1>Keputusan Menteri Kesehatan Nomor HK.01.07/Menkes/1128/2022</h1>' +
+        '<table><tr><td>Judul</td><td>Keputusan Menteri Kesehatan Republik Indonesia Nomor HK.01.07/Menkes/1128/2022 tentang Standar Akreditasi Rumah Sakit</td></tr>' +
+        '<tr><td>No. Peraturan</td><td>HK.01.07/Menkes/1128/2022</td></tr>' +
+        '<tr><td>Status</td><td>Tidak Berlaku</td></tr></table>',
+        { status: 200 }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const kemkesRevoked = await checkRegulationOnBpk(
+    { jenis: 'PERMENKES', nomor: '80', tahun: '2020' },
+    { fetchImpl: mockKemkesFallbackFetch }
+  );
+  assert.equal(kemkesRevoked.ok, true);
+  assert.equal(kemkesRevoked.matched, true);
+  assert.equal(kemkesRevoked.status, 'DICABUT');
+  assert(kemkesRevoked.replaced_by.includes('Nomor 6 Tahun 2026'));
+  assert(kemkesRevoked.source_url.includes('jdih.kemkes.go.id'));
+
+  const kemkesValid = await checkRegulationOnBpk(
+    { jenis: 'PERMENKES', nomor: '11', tahun: '2017' },
+    { fetchImpl: mockKemkesFallbackFetch }
+  );
+  assert.equal(kemkesValid.ok, true);
+  assert.equal(kemkesValid.matched, true);
+  assert.equal(kemkesValid.status, 'BERLAKU');
+
+  const kemkesKep = await checkRegulationOnBpk(
+    { jenis: 'KEPMENKES', nomor: 'HK.01.07/MENKES/1128/2022', tahun: '2022' },
+    { fetchImpl: mockKemkesFallbackFetch }
+  );
+  assert.equal(kemkesKep.ok, true);
+  assert.equal(kemkesKep.matched, true);
+  assert.equal(kemkesKep.status, 'DICABUT');
+
+  const bpkErr = await checkRegulationOnBpk(
+    { jenis: 'UU', nomor: '36', tahun: '2009' },
+    { fetchImpl: async () => { throw new Error('Network down'); } }
+  );
+  assert.equal(bpkErr.ok, false);
+
+  // End-to-end API flow: template save extracts regulations -> approve -> manual override to DICABUT -> notif & public state
+  const { body: { documentId: regDocId, versionId: regVerId } } = await send('documents', {
+    method: 'POST', cookie: coord,
+    body: { unit_id: 'u-21', category_id: 'cat-spo', metode: 'TEMPLATE' },
+  });
+  await send('versions/' + regVerId, {
+    method: 'PATCH', cookie: coord,
+    body: {
+      edit_version: 1,
+      judul: 'SPO Uji Regulasi ' + suffix,
+      nomor: 'RSAN/SPO/REG/' + suffix,
+      revisi_label: '00',
+      tgl_dokumen: '2026-10-21',
+      tgl_berlaku: '2026-10-21',
+      sections: {
+        PENGERTIAN: 'Uji regulasi.',
+        KEBIJAKAN_REFERENSI: 'Mengacu pada UU No. 36 Tahun 2009 tentang Kesehatan.',
+        LANGKAH: ['Langkah satu.'],
+      },
+    },
+  });
+  await send('versions/' + regVerId + '/submit', { method: 'POST', cookie: coord });
+  await send('versions/' + regVerId + '/review', {
+    method: 'POST', cookie: manager, body: { aksi: 'SETUJUI', nomor: 'RSAN/SPO/REG/' + suffix },
+  });
+  const { body: adminRegsBefore } = await send('admin/regulations', { cookie: admin });
+  const uu36 = adminRegsBefore.items.find((r) => r.key === 'UU|36|2009');
+  assert(uu36, 'UU 36/2009 harus terekstrak otomatis dari template');
+
+  await send('admin/regulations/' + uu36.id, {
+    method: 'PATCH', cookie: admin,
+    body: {
+      status: 'DICABUT',
+      replaced_by: 'UU No. 17 Tahun 2023',
+      manual_note: 'Uji override dicabut',
+      is_manual_override: true,
+    },
+  });
+  const { body: coordNotifs } = await send('notifications', { cookie: coord });
+  const regNotifs = coordNotifs.items.filter((n) => n.jenis === 'REGULASI_DICABUT' && n.target_id === uu36.id);
+  assert.equal(regNotifs.length, 1, 'Notifikasi REGULASI_DICABUT harus dikirim tepat 1x per koordinator');
+
+  // Public state exposes revoked regulation warning for active approved document
+  const { body: regPubState } = await send('public/state');
+  assert(regPubState.externalRegulations.some((r) => r.id === uu36.id && r.status === 'DICABUT'));
+  assert(regPubState.documentRegulations.some((l) => l.version_id === regVerId && l.regulation_id === uu36.id));
+
+  // Preview check endpoint for /edit-pdf local PDFs (uses cache without mutating documentRegulations)
+  const { body: previewCheck } = await send('regulations/check-preview', {
+    method: 'POST', cookie: coord,
+    body: { items: [{ jenis: 'UU', nomor: '36', tahun: '2009', kutipan: 'UU No. 36 Tahun 2009' }] },
+  });
+  assert.equal(previewCheck.items.length, 1);
+  assert.equal(previewCheck.items[0].status, 'DICABUT');
+  assert.equal(previewCheck.items[0].replaced_by, 'UU No. 17 Tahun 2023');
+
+  // Google Sheets encode/decode round-trip check
+  const regEncoded = googleStore.encodeTables({
+    ...regPubState,
+    userUnits: [],
+    reviewLogs: [],
+    documentLogs: [],
+    uploads: [],
+    operations: {},
+  });
+  assert(Array.isArray(regEncoded.External_Regulations) && regEncoded.External_Regulations.length > 0);
+  assert(Array.isArray(regEncoded.Document_Regulations) && regEncoded.Document_Regulations.length > 0);
+  const regDecoded = googleStore.decodeCloudTables({
+    Users: regEncoded.Users,
+    Units: regEncoded.Units,
+    User_Units: regEncoded.User_Units,
+    Categories: regEncoded.Categories,
+    Documents: regEncoded.Documents,
+    Document_Versions: regEncoded.Document_Versions,
+    Version_Sections: regEncoded.Version_Sections,
+    Attachments: regEncoded.Attachments,
+    Review_Log: regEncoded.Review_Log,
+    Document_Log: regEncoded.Document_Log,
+    Notifications: regEncoded.Notifications,
+    Operations: regEncoded.Operations,
+    External_Regulations: regEncoded.External_Regulations,
+    Document_Regulations: regEncoded.Document_Regulations,
+  });
+  assert.equal(regDecoded.externalRegulations.find((r) => r.id === uu36.id).is_manual_override, true);
+  assert.equal(regDecoded.documentRegulations.some((l) => l.version_id === regVerId && l.regulation_id === uu36.id), true);
+  console.log('Lulus pengujian pelacakan regulasi eksternal, parser BPK, notifikasi dicabut, dan round-trip Google Sheets.');
 }
 
 try {

@@ -36,6 +36,7 @@ function resolveRouteTitle(pathname) {
   if (pathname === '/admin/koordinator') return 'Admin Koordinator/SPV';
   if (pathname === '/admin/manajer') return 'Admin Manajer / Ka. Instalasi';
   if (pathname === '/admin/jenis-dokumen') return 'Admin Jenis Dokumen';
+  if (pathname === '/admin/regulasi') return 'Regulasi Eksternal';
   if (pathname === '/403') return 'Akses Ditolak';
   return 'Daftar Dokumen';
 }
@@ -196,6 +197,9 @@ export function AppShell({ children }) {
     }
 
     if (user.is_super_admin) {
+      const revokedCatalogCount = (state.externalRegulations || []).filter(
+        (r) => r.status === 'DICABUT' || r.status === 'TIDAK_BERLAKU'
+      ).length;
       result.push({
         title: 'Administrasi Sistem',
         items: [
@@ -204,6 +208,7 @@ export function AppShell({ children }) {
           { href: '/admin/koordinator', label: 'Penugasan Koordinator', icon: 'shield', active: pathname === '/admin/koordinator' },
           { href: '/admin/manajer', label: 'Penugasan Manajer / Ka. Instalasi', icon: 'shield', active: pathname === '/admin/manajer' },
           { href: '/admin/jenis-dokumen', label: 'Jenis Dokumen', icon: 'tag', active: pathname === '/admin/jenis-dokumen' },
+          { href: '/admin/regulasi', label: 'Regulasi Eksternal', icon: 'shield', count: revokedCatalogCount || undefined, active: pathname === '/admin/regulasi' },
         ],
       });
     }

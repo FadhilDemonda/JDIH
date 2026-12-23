@@ -31,6 +31,7 @@ const tables = {
   Users: 'users', Units: 'units', User_Units: 'userUnits', Categories: 'categories', Documents: 'documents',
   Document_Versions: 'versions', Version_Sections: 'sections', Attachments: 'uploads',
   Review_Log: 'reviewLogs', Document_Log: 'documentLogs', Notifications: 'notifications', Operations: 'operations',
+  External_Regulations: 'externalRegulations', Document_Regulations: 'documentRegulations',
 };
 
 const columns = {
@@ -46,6 +47,8 @@ const columns = {
   Document_Log: 'id document_id user_id nama_user aksi alasan created_at',
   Notifications: 'id user_id nama_user jenis target_id url pesan is_read is_relevant created_at',
   Operations: 'id user_id nama_user aksi fingerprint result expires',
+  External_Regulations: 'id key jenis nomor tahun judul status replaced_by source_url checked_at is_manual_override manual_note notified_status',
+  Document_Regulations: 'id version_id regulation_id kutipan sumber created_at',
 };
 const jsonFields = new Set(['sections', 'template_sections', 'attachment_ids', 'offsets', 'result', 'annotations', 'verifier_unit_ids', 'verifier_user_ids']);
 
@@ -186,6 +189,7 @@ function canWrite() {
 }
 
 async function token() {
+  identity ||= loadIdentity();
   if (access?.expires > Date.now()) return access.value;
   const iat = Math.floor(Date.now() / 1000);
   const base64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -346,6 +350,26 @@ export function decodeCloudTables(rawTables) {
   state.reviewLogs = state.reviewLogs.map(({ nama_user, ...entry }) => entry);
   state.documentLogs = state.documentLogs.map(({ nama_user, ...entry }) => entry);
   state.notifications = state.notifications.map(({ nama_user, ...entry }) => entry);
+  state.externalRegulations = (state.externalRegulations || []).map((reg) => ({
+    ...reg,
+    jenis: String(reg.jenis || '').trim().toUpperCase(),
+    nomor: String(reg.nomor || ''),
+    tahun: String(reg.tahun || ''),
+    judul: reg.judul || '',
+    status: reg.status || 'BELUM_DICEK',
+    replaced_by: reg.replaced_by || '',
+    source_url: reg.source_url || '',
+    checked_at: reg.checked_at || '',
+    is_manual_override: reg.is_manual_override === true || String(reg.is_manual_override).toUpperCase() === 'TRUE',
+    manual_note: reg.manual_note || '',
+    notified_status: reg.notified_status || '',
+  }));
+  state.documentRegulations = (state.documentRegulations || []).map((link) => ({
+    ...link,
+    kutipan: link.kutipan || '',
+    sumber: link.sumber || 'AUTO_TEMPLATE',
+    created_at: link.created_at || '',
+  }));
   state.operations = Object.fromEntries(
     state.operations
       .filter((operation) => operation.id !== '__auth__')
