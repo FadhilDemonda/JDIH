@@ -1286,8 +1286,20 @@ export function PdfEditorView() {
         return next;
       });
       try {
-        const res = await api('regulations/check-preview', 'POST', { items: batch, force: false });
-        const checkedItems = Array.isArray(res?.items) ? res.items : [];
+        const res = await api('regulations/check-preview', 'POST', { items: batch, force: true });
+        let checkedItems = Array.isArray(res?.items) ? res.items : [];
+        const networkFailed = checkedItems.filter((it) => it && it.status === 'PERLU_CEK_MANUAL' && !it.checked_at);
+        if (networkFailed.length) {
+          await new Promise((r) => setTimeout(r, 1500));
+          try {
+            const retryRes = await api('regulations/check-preview', 'POST', { items: networkFailed, force: true });
+            const retryItems = Array.isArray(retryRes?.items) ? retryRes.items : [];
+            if (retryItems.length) {
+              const retryByKey = new Map(retryItems.map((it) => [it.key, it]));
+              checkedItems = checkedItems.map((it) => retryByKey.get(it.key) || it);
+            }
+          } catch {}
+        }
         if (checkedItems.length) {
           setLiveRegsByKey((prev) => {
             const next = { ...prev };
@@ -1329,6 +1341,31 @@ export function PdfEditorView() {
         _checking: isPending,
       };
     });
+  }
+
+  async function handleRecheckSingleReg(reg) {
+    if (!reg?.key || checkingKeys.has(reg.key)) return;
+    requestedKeysRef.current.add(reg.key);
+    setCheckingKeys((prev) => {
+      const next = new Set(prev);
+      next.add(reg.key);
+      return next;
+    });
+    try {
+      const res = await api('regulations/check-preview', 'POST', { items: [reg], force: true });
+      const item = Array.isArray(res?.items) ? res.items[0] : null;
+      if (item?.key) {
+        setLiveRegsByKey((prev) => ({ ...prev, [item.key]: item }));
+      }
+    } catch {
+      showToast('Gagal mengecek ulang status peraturan ke BPK/Kemenkes.', 'error');
+    } finally {
+      setCheckingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(reg.key);
+        return next;
+      });
+    }
   }
 
   async function handleRecheckStatus() {
@@ -1806,13 +1843,26 @@ export function PdfEditorView() {
                                         const badge = getRegulationStatusBadge(reg.status);
                                         const replacement = itemRegs.length === 1 ? getReplacementCandidate(reg) : null;
                                         const dupIdx = replacement ? findDuplicateRegIndex(block.items, idx, replacement.key) : -1;
+                                        const isCheckingItem = editorRegs.loading || reg._checking || checkingKeys.has(reg.key);
                                         return (
                                           <span key={reg.id || reg.key} className="regulation-badges">
-                                            <span className={`status-pill status-${badge.tone}`}>
-                                              {reg.status === 'BELUM_DICEK' && (editorRegs.loading || reg._checking || checkingKeys.has(reg.key)) ? 'Memeriksa…' : badge.label}
+                                            <span className={`status-pill status-${isCheckingItem ? 'neutral' : badge.tone}`}>
+                                              {isCheckingItem ? 'Memeriksa…' : badge.label}
                                             </span>
                                             {reg.replaced_by ? (
                                               <span>→ {reg.replaced_by}</span>
+                                            ) : null}
+                                            {!isCheckingItem && reg.status === 'PERLU_CEK_MANUAL' ? (
+                                              <button
+                                                type="button"
+                                                className="btn btn-secondary btn-compact"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  void handleRecheckSingleReg(reg);
+                                                }}
+                                              >
+                                                Cek Ulang
+                                              </button>
                                             ) : null}
                                             {replacement ? (
                                               dupIdx !== -1 && block.items.length > 1 ? (
@@ -1910,13 +1960,26 @@ export function PdfEditorView() {
                                 {lineRegs.map((reg) => {
                                   const badge = getRegulationStatusBadge(reg.status);
                                   const replacement = lineRegs.length === 1 ? getReplacementCandidate(reg) : null;
+                                  const isCheckingItem = editorRegs.loading || reg._checking || checkingKeys.has(reg.key);
                                   return (
                                     <span key={reg.id || reg.key} className="regulation-badges">
-                                      <span className={`status-pill status-${badge.tone}`}>
-                                        {reg.status === 'BELUM_DICEK' && (editorRegs.loading || reg._checking || checkingKeys.has(reg.key)) ? 'Memeriksa…' : badge.label}
+                                      <span className={`status-pill status-${isCheckingItem ? 'neutral' : badge.tone}`}>
+                                        {isCheckingItem ? 'Memeriksa…' : badge.label}
                                       </span>
                                       {reg.replaced_by ? (
                                         <span>→ {reg.replaced_by}</span>
+                                      ) : null}
+                                      {!isCheckingItem && reg.status === 'PERLU_CEK_MANUAL' ? (
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary btn-compact"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleRecheckSingleReg(reg);
+                                          }}
+                                        >
+                                          Cek Ulang
+                                        </button>
                                       ) : null}
                                       {replacement ? (
                                         <button

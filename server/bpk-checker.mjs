@@ -254,7 +254,7 @@ export async function checkRegulationOnBpk(reg, { fetchImpl = fetch } = {}) {
   try {
     const searchRes = await fetchImpl(searchUrl, {
       headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(10000),
     });
     if (!searchRes.ok) {
       bpkResult = { ok: false, error: `BPK HTTP ${searchRes.status}` };
@@ -268,7 +268,7 @@ export async function checkRegulationOnBpk(reg, { fetchImpl = fetch } = {}) {
         const detailUrl = `${BPK_BASE}${relPath}`;
         const detailRes = await fetchImpl(detailUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
-          signal: AbortSignal.timeout(7000),
+          signal: AbortSignal.timeout(10000),
         });
         if (!detailRes.ok) continue;
         const detailHtml = await detailRes.text();
